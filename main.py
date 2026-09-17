@@ -264,11 +264,21 @@ def clean_youtube_url(url: str) -> str:
     """Strip playlist and tracking parameters from YouTube watch URLs to prevent downloading full playlists."""
     try:
         parsed = urllib.parse.urlparse(url)
-        if ("youtube.com" in parsed.netloc and parsed.path == "/watch") or "youtu.be" in parsed.netloc:
+        host = (parsed.netloc or "").lower()
+        path = parsed.path or ""
+        # Fix common typo: /cwatch → /watch
+        if path == "/cwatch":
+            parsed = parsed._replace(path="/watch")
+            path = "/watch"
+        if ("youtube.com" in host and path == "/watch") or "youtu.be" in host:
             qs = urllib.parse.parse_qs(parsed.query)
             if "v" in qs:
                 clean_query = urllib.parse.urlencode({"v": qs["v"][0]})
                 return urllib.parse.urlunparse(parsed._replace(query=clean_query))
+            if "youtu.be" in host:
+                vid = path.lstrip("/").split("/")[0]
+                if vid:
+                    return f"https://www.youtube.com/watch?v={vid}"
     except Exception:
         pass
     return url
@@ -608,6 +618,36 @@ def main():
     p.add_argument("--audio-only", action="store_true", help="Only download and export the standalone audio file, skipping video rendering.")
     p.add_argument("--audio-format", default="mp3", choices=["mp3", "wav", "m4a", "flac"], help="Format for standalone audio export (default: mp3).")
     p.add_argument("--audio-output", default=None, help="Custom filename for the exported audio file (default: matches --output with audio extension).")
+    p.add_argument(
+        "--post",
+        default=None,
+        help="Target platform(s) to post to after rendering ('all', 'youtube', 'instagram', 'tiktok', or comma-separated e.g. 'youtube,instagram').",
+    )
+    p.add_argument("--caption", default=None, help="Custom caption for social media posts (default: generated from title & DJ hashtags).")
+    p.add_argument("--tags", default=None, help="Comma-separated hashtags or tags for social media posts (e.g. 'dj,rave,techno').")
+    p.add_argument(
+        "--privacy",
+        default="public",
+        choices=["public", "unlisted", "private"],
+        help="Privacy status for YouTube Shorts upload (default: public).",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Simulate the social media upload process and validate video parameters without publishing online.",
+    )
+    p.add_argument(
+        "--choose",
+        default="fullscreen",
+        choices=["fullscreen", "blur"],
+        help="When generating both formats (--both), choose which layout to publish to social media ('fullscreen' or 'blur', default: fullscreen). The unchosen layout will be automatically deleted.",
+    )
+    p.add_argument("--config", default="config.json", help="Path to config.json containing social media credentials (default: config.json).")
+    p.add_argument(
+        "--segment-only",
+        action="store_true",
+        help="Download/extract only the raw video segment without applying overlays or rendering, and save to --output.",
+    )
     args = p.parse_args()
 
     check_deps()
@@ -639,16 +679,28 @@ def main():
     with tempfile.TemporaryDirectory(**temp_dir_kwargs) as workdir:
         raw_path = download_clip(args.url, args.start, args.end, workdir, max_res=args.max_res, audio_only=args.audio_only)
 
+        if args.segment_only:
+            out_dir = os.path.dirname(args.output)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+            cmd = ["ffmpeg", "-y", "-i", raw_path, "-c", "copy", args.output]
+            res = subprocess.run(cmd, capture_output=True)
+            if res.returncode != 0:
+                subprocess.run(["ffmpeg", "-y", "-i", raw_path, "-c:v", "libx264", "-c:a", "aac", args.output], check=True)
+            print(f"\nDone! Raw segment saved to {args.output}")
+            sys.exit(0)
+
         if args.audio_only:
             extract_audio(raw_path, audio_output, audio_format=args.audio_format, title=args.title)
             print(f"\nDone! Saved audio to {audio_output}")
         elif args.both:
+            os.makedirs("previews", exist_ok=True)
             base, ext = os.path.splitext(args.output)
             if not ext:
                 ext = ".mp4"
             fullscreen_out = f"{base}_fullscreen{ext}"
             blur_out = f"{base}_blur{ext}"
-            compare_out = f"{base}_compare{ext}"
+            compare_out = os.path.join("previews", f"{base}_compare{ext}")
 
             print("\n========================================")
             print("1/3: Rendering Full Screen (9:16) Short...")
@@ -684,20 +736,22 @@ def main():
             print(f"\nAll done! Successfully generated:")
             print(f"  - Full screen short:      {fullscreen_out}")
             print(f"  - Blurred bars short:     {blur_out}")
-            print(f"  - Side-by-side preview:   {compare_out}")
+            print(f"  - Side-by-side reference: {compare_out} (saved to previews/)")
             if args.save_audio:
                 print(f"  - Audio file:             {audio_output}")
         elif mode == "compare":
+            os.makedirs("previews", exist_ok=True)
+            dest = os.path.join("previews", os.path.basename(args.output))
             print("\nRendering Side-by-Side Comparison Video...")
             build_comparison(
-                raw_path, args.title, args.output, resolved_font,
+                raw_path, args.title, dest, resolved_font,
                 text_style=args.text_style, color_style=args.color, font_size=args.font_size,
                 title_y=args.title_y, workdir=workdir, force_cpu=args.cpu
             )
             if args.save_audio:
                 extract_audio(raw_path, audio_output, audio_format=args.audio_format, title=args.title)
                 print(f"Saved audio to {audio_output}")
-            print(f"\nDone! Saved comparison video to {args.output}")
+            print(f"\nDone! Saved reference comparison video to {dest}")
         else:
             build_short(
                 raw_path, args.title, args.output, resolved_font, mode, workdir,
@@ -709,6 +763,58 @@ def main():
                 print(f"\nDone! Saved video to {args.output} and audio to {audio_output}")
             else:
                 print(f"\nDone! Saved to {args.output}")
+
+        # Optional Social Media Publishing
+        if args.post:
+            if args.audio_only:
+                print("\n[Warning] Cannot post audio-only file to video platforms (YouTube Shorts, Reels, TikTok).")
+            else:
+                try:
+                    from uploader import post_to_all
+                    if args.both:
+                        if args.choose == "blur":
+                            target_video = blur_out
+                            unused_video = fullscreen_out
+                        else:
+                            target_video = fullscreen_out
+                            unused_video = blur_out
+                    else:
+                        target_video = os.path.join("previews", os.path.basename(args.output)) if mode == "compare" else args.output
+                        unused_video = None
+
+                    platforms = [p.strip().lower() for p in args.post.split(",") if p.strip()]
+                    tags_list = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
+
+                    print("\n========================================")
+                    print(f"Publishing to Social Media: {', '.join(platforms)}")
+                    print(f"Selected Layout: {args.choose if args.both else 'Default'}")
+                    print("========================================")
+
+                    post_to_all(
+                        video_path=target_video,
+                        title=args.title,
+                        caption=args.caption,
+                        tags=tags_list,
+                        platforms=platforms,
+                        config_path=args.config,
+                        dry_run=args.dry_run,
+                        privacy=args.privacy,
+                        move_to_posted=True,
+                    )
+
+                    # Delete unused alternative layout if requested
+                    if unused_video and os.path.isfile(unused_video):
+                        try:
+                            os.remove(unused_video)
+                            print(f"[Cleanup] Deleted unused layout alternative: {unused_video}")
+                        except Exception as e:
+                            print(f"[Warning] Could not remove unused layout: {e}")
+
+                except ImportError as e:
+                    print(f"\n[Error] Could not import uploader dependencies: {e}")
+                    print("Run: pip install -r requirements.txt")
+                except Exception as e:
+                    print(f"\n[Error] Social media posting failed: {e}")
 
 
 if __name__ == "__main__":

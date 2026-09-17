@@ -1,0 +1,20 @@
+# Environment and Secrets
+.env
+config.json
+client_secrets.json
+token.json
+instagram_session.json
+instagram_browser/
+tiktok_session/
+*.session
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Scratch & Logs
+*.log
+scratch/
+segments/
+
