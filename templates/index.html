@@ -748,6 +748,7 @@
     let canvasPreviewMode = "fullscreen";
     let currentVideoPath = "";
     let fetchedSegmentPath = "";
+    let clipSourceMeta = { youtubeUrl: "", title: "", start: "", end: "" };
     let pollTimer = null;
     let allowDuplicateUrl = false;
     let lastCheckedUrl = "";
@@ -758,6 +759,51 @@
     // =========================================================================
     // Wizard Navigation ("Show only one part at a time")
     // =========================================================================
+    function firstNonEmpty(...vals) {
+      for (const v of vals) {
+        if (v && String(v).trim()) return String(v).trim();
+      }
+      return '';
+    }
+
+    function captureClipSourceMeta(extra = {}) {
+      const urlEl = document.getElementById('input-url');
+      const titleEl = document.getElementById('input-title');
+      const startEl = document.getElementById('input-start');
+      const endEl = document.getElementById('input-end');
+      clipSourceMeta = {
+        youtubeUrl: firstNonEmpty(extra.youtubeUrl, urlEl?.value, clipSourceMeta.youtubeUrl),
+        title: firstNonEmpty(extra.title, titleEl?.value, clipSourceMeta.title),
+        start: firstNonEmpty(extra.start, startEl?.value, clipSourceMeta.start),
+        end: firstNonEmpty(extra.end, endEl?.value, clipSourceMeta.end),
+      };
+    }
+
+    function applyClipSourceMeta(meta) {
+      if (!meta) return;
+      if (meta.youtubeUrl || meta.youtube_url) {
+        const url = meta.youtubeUrl || meta.youtube_url;
+        document.getElementById('input-url').value = url;
+        clipSourceMeta.youtubeUrl = url;
+      }
+      if (meta.title) {
+        document.getElementById('input-title').value = meta.title;
+        clipSourceMeta.title = meta.title;
+      }
+      if (meta.start || meta.start_time) {
+        const start = meta.start || meta.start_time;
+        document.getElementById('input-start').value = start;
+        clipSourceMeta.start = start;
+      }
+      if (meta.end || meta.end_time) {
+        const end = meta.end || meta.end_time;
+        document.getElementById('input-end').value = end;
+        clipSourceMeta.end = end;
+      }
+      updateDurationPill();
+      updatePreviewOverlay();
+    }
+
     function goToStep(stepNumber) {
       currentStep = stepNumber;
       
@@ -803,6 +849,7 @@
       const start = document.getElementById('input-start').value.trim();
       const end = document.getElementById('input-end').value.trim();
       const maxRes = document.getElementById('input-maxres').value;
+      captureClipSourceMeta({ youtubeUrl: url, start, end });
 
       if (!url) {
         alert("Please enter a YouTube video URL or select a local file!");
@@ -885,6 +932,7 @@
       document.getElementById('input-title').value = '';
       fetchedSegmentPath = '';
       currentVideoPath = '';
+      clipSourceMeta = { youtubeUrl: '', title: '', start: '', end: '' };
       document.getElementById('queue-result-banner').classList.add('hidden');
       updateDurationPill();
       goToStep(1);
@@ -935,6 +983,12 @@
       document.getElementById('input-end').value = "00:00:05";
       document.getElementById('input-title').value = "MONOLINK - BURNING MAN";
       fetchedSegmentPath = "workspace/renders/clip_monolink_-_burning_man_2025.mp4";
+      captureClipSourceMeta({
+        youtubeUrl: "",
+        title: "MONOLINK - BURNING MAN",
+        start: "00:00:00",
+        end: "00:00:05",
+      });
       updateDurationPill();
       logToTerminal("[Info] Pre-filled with local sample video.");
     }
@@ -1058,6 +1112,7 @@
       const start = document.getElementById('input-start').value.trim();
       const end = document.getElementById('input-end').value.trim();
       const title = document.getElementById('input-title').value.trim();
+      captureClipSourceMeta({ youtubeUrl: url, start, end, title });
       const font = document.getElementById('input-font').value;
       const fontSize = document.getElementById('input-fontsize').value;
       const titleY = document.getElementById('input-titley').value;
@@ -1255,10 +1310,16 @@
         scheduledAtIso = local.toISOString();
       }
 
-      const url = document.getElementById('input-url').value.trim();
-      const title = document.getElementById('input-title').value.trim();
-      const start = document.getElementById('input-start').value.trim();
-      const end = document.getElementById('input-end').value.trim();
+      const formUrl = document.getElementById('input-url').value.trim();
+      const formTitle = document.getElementById('input-title').value.trim();
+      const formStart = document.getElementById('input-start').value.trim();
+      const formEnd = document.getElementById('input-end').value.trim();
+      const url = firstNonEmpty(clipSourceMeta.youtubeUrl, formUrl);
+      const title = firstNonEmpty(formTitle, clipSourceMeta.title);
+      const formLooksDefault = formStart === '00:00:00' && (formEnd === '00:00:05' || formEnd === '00:00:15');
+      const start = (formLooksDefault && clipSourceMeta.start) ? clipSourceMeta.start : firstNonEmpty(formStart, clipSourceMeta.start);
+      const end = (formLooksDefault && clipSourceMeta.end) ? clipSourceMeta.end : firstNonEmpty(formEnd, clipSourceMeta.end);
+      captureClipSourceMeta({ youtubeUrl: url, title, start, end });
 
       const btn = document.getElementById('btn-queue-post');
       btn.disabled = true;
@@ -1278,6 +1339,7 @@
             caption,
             start,
             end,
+            segment_path: fetchedSegmentPath || null,
             platforms,
             schedule_mode: scheduleMode,
             scheduled_at: scheduledAtIso
@@ -1507,8 +1569,17 @@
       });
     }
 
-    function selectVideoFromLibrary(filename) {
+    async function selectVideoFromLibrary(filename) {
       setFinalVideo(filename);
+      try {
+        const res = await fetch('/api/clip-meta?video=' + encodeURIComponent(filename));
+        const data = await res.json();
+        if (data.success && data.meta) {
+          applyClipSourceMeta(data.meta);
+        }
+      } catch (err) {
+        // Keep whatever source fields are already in the form
+      }
       goToStep(3);
     }
 

@@ -84,6 +84,140 @@ def _list_studio_mp4s() -> list[str]:
     return [os.path.normpath(f) for f in files]
 
 
+def _clip_meta_stem(video_path: str) -> str:
+    """Shared sidecar stem so fullscreen/blur variants keep one metadata file."""
+    base, _ext = os.path.splitext(os.path.normpath(video_path).replace("\\", "/"))
+    return re.sub(r"_(fullscreen|blur|compare)$", "", base, flags=re.I)
+
+
+def _clip_meta_path(video_path: str) -> str:
+    return _clip_meta_stem(video_path) + ".meta.json"
+
+
+def read_clip_source_meta(video_path: str) -> dict:
+    """Load source YouTube URL / title / timestamps saved next to a render."""
+    meta_path = _clip_meta_path(video_path)
+    if not os.path.isfile(meta_path):
+        return {}
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def write_clip_source_meta(video_paths: list[str] | str, meta: dict) -> None:
+    """Persist source clip metadata beside rendered/segment files."""
+    if isinstance(video_paths, str):
+        video_paths = [video_paths]
+    payload = {k: v for k, v in (meta or {}).items() if v not in (None, "")}
+    if not payload:
+        return
+    written = set()
+    for path in video_paths:
+        if not path:
+            continue
+        meta_path = _clip_meta_path(path)
+        if meta_path in written:
+            continue
+        try:
+            os.makedirs(os.path.dirname(meta_path) or ".", exist_ok=True)
+            existing = read_clip_source_meta(path)
+            merged = {**existing, **payload}
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(merged, f, indent=2)
+            written.add(meta_path)
+        except OSError as e:
+            JOB_MANAGER.append_log(f"[Meta] Could not write {meta_path}: {e}")
+
+
+def _same_media_path(a: str | None, b: str | None) -> bool:
+    if not a or not b:
+        return False
+    left = os.path.normpath(str(a).replace("\\", "/")).lower()
+    right = os.path.normpath(str(b).replace("\\", "/")).lower()
+    return left == right or os.path.basename(left) == os.path.basename(right)
+
+
+def resolve_clip_queue_meta(
+    *,
+    youtube_url: str | None,
+    video_path: str,
+    title: str | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    extra_meta_paths: list[str] | None = None,
+) -> dict:
+    """
+    Prefer the original YouTube source + overlay title + drop window.
+    Never fall back to the rendered MP4 path as youtube_url.
+    """
+    from db import (
+        extract_youtube_video_id,
+        is_local_media_path,
+        is_render_sentinel_window,
+        looks_like_form_default_window,
+        normalize_clip_timestamp,
+        normalize_youtube_url,
+        title_from_render_filename,
+    )
+
+    sidecar = {}
+    for path in list(extra_meta_paths or []) + [video_path]:
+        if path:
+            sidecar.update(read_clip_source_meta(path))
+    candidates = [youtube_url, sidecar.get("youtube_url")]
+    chosen_url = ""
+    for candidate in candidates:
+        text = (candidate or "").strip()
+        if not text:
+            continue
+        if extract_youtube_video_id(text):
+            chosen_url = normalize_youtube_url(text)
+            break
+        if _same_media_path(text, video_path):
+            continue
+        if is_local_media_path(text):
+            chosen_url = text.replace("\\", "/")
+            continue
+        chosen_url = text
+        break
+
+    chosen_title = (
+        (title or "").strip()
+        or str(sidecar.get("title") or "").strip()
+        or (title_from_render_filename(video_path) or "")
+    )
+
+    start_norm = normalize_clip_timestamp(start_time)
+    end_norm = normalize_clip_timestamp(end_time)
+    side_start = normalize_clip_timestamp(sidecar.get("start_time"))
+    side_end = normalize_clip_timestamp(sidecar.get("end_time"))
+
+    payload_is_placeholder = (
+        is_render_sentinel_window(start_norm, end_norm)
+        or (
+            looks_like_form_default_window(start_norm, end_norm)
+            and side_start
+            and side_end
+            and (side_start, side_end) != (start_norm, end_norm)
+        )
+        or not start_norm
+        or not end_norm
+    )
+    if payload_is_placeholder:
+        start_norm = side_start or start_norm
+        end_norm = side_end or end_norm
+
+    return {
+        "youtube_url": chosen_url,
+        "title": chosen_title or None,
+        "start_time": start_norm,
+        "end_time": end_norm,
+    }
+
+
 def _delete_local_video(path: str) -> None:
     """Remove a rendered local MP4 after it has been uploaded to the backend."""
     try:
@@ -92,6 +226,22 @@ def _delete_local_video(path: str) -> None:
             JOB_MANAGER.append_log(f"[Upload] Deleted local copy: {path}")
     except OSError as e:
         JOB_MANAGER.append_log(f"[Upload] Could not delete local file {path}: {e}")
+
+    meta_path = _clip_meta_path(path) if path else ""
+    if not meta_path or not os.path.isfile(meta_path):
+        return
+    stem = _clip_meta_stem(path)
+    siblings = [
+        f"{stem}.mp4",
+        f"{stem}_fullscreen.mp4",
+        f"{stem}_blur.mp4",
+    ]
+    if any(os.path.isfile(p) for p in siblings):
+        return
+    try:
+        os.remove(meta_path)
+    except OSError:
+        pass
 
 
 def queue_and_upload_clip(
@@ -105,6 +255,7 @@ def queue_and_upload_clip(
     end_time: str | None = None,
     scheduled_at=None,
     platforms: list[str] | None = None,
+    extra_meta_paths: list[str] | None = None,
     clip_id: str | None = None,
 ) -> dict:
     """
@@ -135,12 +286,29 @@ def queue_and_upload_clip(
     if not os.path.isfile(norm_video):
         raise FileNotFoundError(f"Video file not found: {video_path}")
 
+    meta = resolve_clip_queue_meta(
+        youtube_url=youtube_url,
+        video_path=norm_video,
+        title=title,
+        start_time=start_time,
+        end_time=end_time,
+        extra_meta_paths=extra_meta_paths,
+    )
+    youtube_url = meta["youtube_url"]
+    title = meta["title"]
+    start_time = meta["start_time"]
+    end_time = meta["end_time"]
+
     local_name = os.path.basename(norm_video)
     file_size = os.path.getsize(norm_video)
     api_base = get_api_base_url()
     JOB_MANAGER.append_log(
         f"[Upload] Preparing transfer - local={local_name} "
         f"({file_size} bytes) -> backend={api_base}"
+    )
+    JOB_MANAGER.append_log(
+        f"[DB] Source meta url={youtube_url or '(none)'} title={title or '(none)'} "
+        f"window={start_time or '?'}→{end_time or '?'}"
     )
 
     result: dict
@@ -470,6 +638,8 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             self.handle_api_connections()
         elif path == "/api/job":
             self.send_json(JOB_MANAGER.get_state())
+        elif path == "/api/clip-meta":
+            self.handle_api_clip_meta(parsed)
         elif path == "/api/clips":
             self.handle_api_list_clips()
         elif parse_clip_api_path(path):
@@ -582,6 +752,22 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def serve_index(self):
         self.serve_template("index.html")
+
+    def handle_api_clip_meta(self, parsed):
+        qs = urllib.parse.parse_qs(parsed.query or "")
+        video = (qs.get("video") or [""])[0].strip()
+        if not video:
+            self.send_json({"success": False, "error": "Missing video."}, 400)
+            return
+        meta = read_clip_source_meta(video)
+        resolved = resolve_clip_queue_meta(
+            youtube_url=meta.get("youtube_url"),
+            video_path=video,
+            title=meta.get("title"),
+            start_time=meta.get("start_time"),
+            end_time=meta.get("end_time"),
+        )
+        self.send_json({"success": True, "meta": resolved, "raw": meta})
 
     def handle_api_status(self):
         # 1. Check YouTube
@@ -1065,10 +1251,14 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         })
 
     def handle_api_clip(self, payload: dict):
+        from db import normalize_clip_timestamp
+
         url = payload.get("url", "").strip()
         start = payload.get("start", "").strip()
         end = payload.get("end", "").strip()
         title = payload.get("title", "").strip()
+        start = normalize_clip_timestamp(start) or start
+        end = normalize_clip_timestamp(end) or end
         font = payload.get("font", "impact")
         font_size = str(payload.get("font_size", 52))
         title_y = payload.get("title_y", "h*0.25")
@@ -1231,7 +1421,21 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
                         return f.replace("\\", "/")
             return (preferred[0] if preferred else outputs[0]).replace("\\", "/")
 
+        def persist_source_meta(outputs: list[str]):
+            seed = read_clip_source_meta(segment_path) if segment_path else {}
+            write_clip_source_meta(
+                [out_file, *(outputs or [])],
+                {
+                    **seed,
+                    "youtube_url": url,
+                    "title": title,
+                    "start_time": start,
+                    "end_time": end,
+                },
+            )
+
         def save_to_db(outputs: list[str]):
+            persist_source_meta(outputs)
             if not queue_post:
                 return None
             primary = pick_primary_video(outputs)
@@ -1248,6 +1452,7 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
                     end_time=end,
                     scheduled_at=scheduled_at,
                     platforms=platforms if platforms else None,
+                    extra_meta_paths=[segment_path] if segment_path else None,
                 )
             except Exception as e:
                 JOB_MANAGER.append_log(f"[Upload] Failed to queue/upload: {e}")
@@ -1263,15 +1468,19 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         ok, msg = JOB_MANAGER.run_command(
             cmd,
             expected_outputs=expected_outputs,
-            on_success=save_to_db if queue_post else None,
+            on_success=save_to_db,
         )
         self.send_json({"success": ok, "message": msg})
 
     def handle_api_fetch_segment(self, payload: dict):
+        from db import normalize_clip_timestamp
+
         url = payload.get("url", "").strip()
         start = payload.get("start", "").strip()
         end = payload.get("end", "").strip()
         max_res = payload.get("max_res", "1080")
+        start = normalize_clip_timestamp(start) or start
+        end = normalize_clip_timestamp(end) or end
 
         if not url or not start or not end:
             self.send_json({"success": False, "error": "Missing required fields (url, start, or end)."}, 400)
@@ -1293,7 +1502,21 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             "--output", out_file,
         ]
 
-        ok, msg = JOB_MANAGER.run_command(cmd, expected_outputs=[out_file])
+        def persist_segment_meta(outputs: list[str]):
+            write_clip_source_meta(
+                [out_file, *(outputs or [])],
+                {
+                    "youtube_url": url,
+                    "start_time": start,
+                    "end_time": end,
+                },
+            )
+
+        ok, msg = JOB_MANAGER.run_command(
+            cmd,
+            expected_outputs=[out_file],
+            on_success=persist_segment_meta,
+        )
         self.send_json({
             "success": ok,
             "message": msg,
@@ -1313,6 +1536,7 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         schedule_mode = (payload.get("schedule_mode") or "now").strip().lower()
         scheduled_at = payload.get("scheduled_at")
         clip_id = (payload.get("clip_id") or "").strip() or None
+        segment_path = (payload.get("segment_path") or "").strip() or None
 
         if not video:
             self.send_json({"success": False, "error": "No video specified."}, 400)
@@ -1326,9 +1550,11 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         if schedule_mode == "now":
             scheduled_at = None
 
+        extra_paths = [segment_path] if segment_path else []
+
         try:
             result = queue_and_upload_clip(
-                youtube_url=url or norm_video,
+                youtube_url=url,
                 video_path=norm_video,
                 title=title or None,
                 caption=caption or None,
@@ -1337,6 +1563,7 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
                 end_time=end or None,
                 scheduled_at=scheduled_at,
                 platforms=platforms if platforms else None,
+                extra_meta_paths=extra_paths,
                 clip_id=clip_id,
             )
             clip_id = result.get("clip", {}).get("id")

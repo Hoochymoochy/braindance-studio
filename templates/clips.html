@@ -308,7 +308,10 @@
           </div>
           <div class="rounded-xl bg-surface-850 border border-surface-800 p-3 col-span-2">
             <div class="text-gray-500">Source</div>
-            ${clip.youtube_url ? `<a class="text-purple-300 hover:underline break-all" href="${escapeHtml(clip.youtube_url)}" target="_blank" rel="noopener">${escapeHtml(clip.youtube_url)}</a>` : '<span class="text-gray-400">—</span>'}
+            ${clip.youtube_url && /^https?:\/\//i.test(clip.youtube_url)
+              ? `<a class="text-purple-300 hover:underline break-all" href="${escapeHtml(clip.youtube_url)}" target="_blank" rel="noopener">${escapeHtml(clip.youtube_url)}</a>`
+              : `<span class="text-gray-300 break-all">${escapeHtml(clip.youtube_url || '—')}</span>`}
+            ${clip.youtube_video_id ? `<div class="text-[10px] text-gray-500 mt-1">ID: ${escapeHtml(clip.youtube_video_id)}</div>` : ''}
           </div>
         </div>
 

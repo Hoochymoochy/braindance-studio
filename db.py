@@ -22,24 +22,69 @@ load_dotenv()
 
 _client = None
 
+_YOUTUBE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_DEFAULT_CLIP_START = "00:00:00"
+_DEFAULT_CLIP_END = "00:00:05"
+_RENDER_SENTINEL_END = "99:59:59"
 
-def extract_youtube_video_id(url: str) -> str | None:
+
+def is_local_media_path(value: str | None) -> bool:
+    """True when the string looks like a local file path, not a YouTube URL."""
+    if not value or not str(value).strip():
+        return False
+    if extract_youtube_video_id(value):
+        return False
+    raw = str(value).strip().replace("\\", "/")
+    lowered = raw.lower()
+    if lowered.startswith(("http://", "https://", "//")):
+        return False
+    if lowered.endswith((".mp4", ".mkv", ".webm", ".mov", ".m4a", ".mp3")):
+        return True
+    if "workspace/" in lowered or lowered.startswith(("./", "../")):
+        return True
+    if os.path.isfile(raw) or os.path.isfile(value):
+        return True
+    return False
+
+
+def extract_youtube_video_id(url: str | None) -> str | None:
     """Return the YouTube video id from common URL shapes, or None."""
-    if not url or not url.strip():
+    if not url or not str(url).strip():
         return None
-    raw = url.strip()
+    raw = str(url).strip()
+
+    # Render/local paths must never be treated as video ids.
+    lowered = raw.replace("\\", "/").lower()
+    if lowered.endswith((".mp4", ".mkv", ".webm", ".mov")) and "youtu" not in lowered:
+        return None
+    if _YOUTUBE_ID_RE.match(raw):
+        return raw
+
+    if not re.match(r"^[a-z][a-z0-9+.-]*://", raw, re.I):
+        if raw.startswith("//"):
+            raw = "https:" + raw
+        elif "youtu" in raw.lower():
+            raw = "https://" + raw.lstrip("/")
+
     try:
         parsed = urllib.parse.urlparse(raw)
-        host = (parsed.netloc or "").lower().replace("www.", "")
+        host = (parsed.netloc or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
         path = parsed.path or ""
         qs = urllib.parse.parse_qs(parsed.query or "")
 
-        if host in ("youtube.com", "m.youtube.com", "music.youtube.com"):
-            # Prefer ?v= even on typo paths like /cwatch
+        youtube_hosts = (
+            "youtube.com",
+            "m.youtube.com",
+            "music.youtube.com",
+            "youtube-nocookie.com",
+        )
+        if host in youtube_hosts:
             if "v" in qs and qs["v"]:
-                return qs["v"][0]
-            # /shorts/VIDEO_ID or /embed/VIDEO_ID or /live/VIDEO_ID
-            m = re.match(r"^/(shorts|embed|live)/([A-Za-z0-9_-]{6,})", path)
+                vid = (qs["v"][0] or "").strip()
+                return vid or None
+            m = re.match(r"^/(shorts|embed|live|v|watch)/([A-Za-z0-9_-]{6,})", path)
             if m:
                 return m.group(2)
         if host == "youtu.be":
@@ -51,12 +96,91 @@ def extract_youtube_video_id(url: str) -> str | None:
     return None
 
 
-def normalize_youtube_url(url: str) -> str:
+def normalize_youtube_url(url: str | None) -> str:
     """Canonical form so watch / youtu.be / shorts URLs for the same video match."""
     vid = extract_youtube_video_id(url)
     if vid:
         return f"https://www.youtube.com/watch?v={vid}"
-    return (url or "").strip()
+    text = (url or "").strip()
+    if is_local_media_path(text):
+        return text.replace("\\", "/")
+    return text
+
+
+def parse_timestamp_seconds(value: Any) -> float | None:
+    """Parse HH:MM:SS, MM:SS, seconds, or 1h2m3s into total seconds."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+
+    clock = re.fullmatch(
+        r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?",
+        text,
+        re.I,
+    )
+    if clock and any(clock.groups()):
+        hours = int(clock.group(1) or 0)
+        minutes = int(clock.group(2) or 0)
+        seconds = float(clock.group(3) or 0)
+        return hours * 3600 + minutes * 60 + seconds
+
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return float(text)
+
+    parts = text.replace(";", ":").split(":")
+    try:
+        nums = [float(p) for p in parts]
+    except ValueError:
+        return None
+    if len(nums) == 3:
+        return nums[0] * 3600 + nums[1] * 60 + nums[2]
+    if len(nums) == 2:
+        return nums[0] * 60 + nums[1]
+    if len(nums) == 1:
+        return nums[0]
+    return None
+
+
+def normalize_clip_timestamp(value: Any) -> str | None:
+    """Store clip times as HH:MM:SS. Returns None for empty/invalid values."""
+    secs = parse_timestamp_seconds(value)
+    if secs is None or secs < 0:
+        return None
+    total = int(round(secs))
+    hours, rem = divmod(total, 3600)
+    minutes, seconds = divmod(rem, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def is_render_sentinel_window(start: str | None, end: str | None) -> bool:
+    """True for internal ffmpeg windows used after a segment is already cut."""
+    return (
+        normalize_clip_timestamp(start) == _DEFAULT_CLIP_START
+        and normalize_clip_timestamp(end) == _RENDER_SENTINEL_END
+    )
+
+
+def looks_like_form_default_window(start: str | None, end: str | None) -> bool:
+    """True for the studio form defaults (00:00:00 → 00:00:05)."""
+    return (
+        normalize_clip_timestamp(start) == _DEFAULT_CLIP_START
+        and normalize_clip_timestamp(end) == _DEFAULT_CLIP_END
+    )
+
+
+def title_from_render_filename(path: str | None) -> str | None:
+    """Best-effort title from clip_azyr_junction_2.mp4 → AZYR JUNCTION 2."""
+    name = os.path.splitext(os.path.basename(path or ""))[0]
+    if not name:
+        return None
+    name = re.sub(r"_(fullscreen|blur|compare)$", "", name, flags=re.I)
+    name = re.sub(r"^clip_", "", name, flags=re.I)
+    name = re.sub(r"[_]+", " ", name).strip()
+    if not name or name.lower() in {"dj clip", "dj_clip", "raw segment"}:
+        return None
+    return name.upper()
 
 
 def get_supabase():
@@ -233,17 +357,29 @@ def save_clip(
 
     normalized = normalize_youtube_url(youtube_url)
     video_id = extract_youtube_video_id(youtube_url)
+    # Render outputs must not land in youtube_url — that column is the source video.
+    if is_local_media_path(normalized) and not video_id:
+        if re.search(r"(^|/)workspace/(renders|previews|posted)/", normalized.replace("\\", "/")):
+            normalized = ""
+            video_id = None
+    if not normalized:
+        # Column is NOT NULL; empty string means local-only / unknown source.
+        normalized = ""
     sched = parse_scheduled_at(scheduled_at)
     tag_list = _normalize_tags(tags)
+    start_norm = normalize_clip_timestamp(start_time)
+    end_norm = normalize_clip_timestamp(end_time)
+    if end_norm == _RENDER_SENTINEL_END:
+        end_norm = None
 
     row = {
         "youtube_url": normalized,
         "youtube_video_id": video_id,
-        "title": title or None,
+        "title": (title or "").strip() or None,
         "caption": (caption or "").strip() or None,
         "tags": tag_list,
-        "start_time": start_time or None,
-        "end_time": end_time or None,
+        "start_time": start_norm,
+        "end_time": end_norm,
         "storage_url": storage_url or None,
         "posted": False,
         "scheduled_at": sched,
