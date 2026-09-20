@@ -604,8 +604,8 @@
                   <button type="button" onclick="insertTag('#edm')" class="hover:underline">#edm</button>
                 </div>
               </div>
-              <textarea id="post-caption" rows="2" placeholder="Write a viral caption or let default DJ hashtags be used..."
-                        class="w-full bg-surface-850 border border-surface-800 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition"></textarea>
+              <textarea id="post-caption" rows="2" placeholder="Edit or clear this caption for a specific post..."
+                        class="w-full bg-surface-850 border border-surface-800 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition">If you want to watch more DJ sets like this. Link in Bio.</textarea>
             </div>
 
             <!-- Schedule Timing Mode -->
@@ -933,6 +933,7 @@
       fetchedSegmentPath = '';
       currentVideoPath = '';
       clipSourceMeta = { youtubeUrl: '', title: '', start: '', end: '' };
+      document.getElementById('post-caption').value = 'If you want to watch more DJ sets like this. Link in Bio.';
       document.getElementById('queue-result-banner').classList.add('hidden');
       updateDurationPill();
       goToStep(1);
