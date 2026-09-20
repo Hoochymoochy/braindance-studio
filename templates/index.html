@@ -95,10 +95,19 @@
           </h1>
           <p class="text-[11px] text-gray-400">Vertical Shorts &amp; Multi-Platform Publisher</p>
         </div>
+        <div class="flex items-center gap-1 ml-2 pl-4 border-l border-surface-800">
+          <a href="/" class="px-2.5 py-1 rounded-lg bg-purple-600/20 text-purple-200 border border-purple-500/30 text-[11px] font-semibold">Studio</a>
+          <a href="/clips" class="px-2.5 py-1 rounded-lg text-gray-400 hover:text-white hover:bg-surface-800 text-[11px] font-medium transition">Queue</a>
+        </div>
       </div>
 
       <!-- Account / Engine Badges -->
       <div class="flex items-center space-x-2.5 text-xs">
+        <button type="button" onclick="document.getElementById('connections-panel')?.scrollIntoView({behavior:'smooth'})"
+                id="badge-connections"
+                class="px-2.5 py-1 rounded-full bg-surface-800 text-gray-400 border border-surface-750 text-[11px] hover:border-purple-500/40 transition">
+          Accounts: …
+        </button>
         <div id="badge-gpu" class="px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center space-x-1.5">
           <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
           <span class="font-medium text-[11px]">RTX 4060 GPU</span>
@@ -327,7 +336,7 @@
             <!-- Live Title Overlay -->
             <div id="preview-overlay-box" class="absolute z-20 left-4 right-4 text-center pointer-events-none transition-all duration-150" style="top: 25%;">
               <span id="preview-overlay-text" class="font-impact text-2xl font-bold uppercase tracking-wider leading-tight preview-style-stroke inline-block max-w-full break-words">
-                FRED AGAIN - BOILER ROOM
+                YOUR TITLE HERE
               </span>
             </div>
 
@@ -384,7 +393,7 @@
 
             <div>
               <label class="block text-[11px] font-medium text-gray-400 mb-1">Title Overlay (DJ Name / Set / Festival)</label>
-              <input type="text" id="input-title" value="FRED AGAIN - BOILER ROOM" placeholder="e.g. DJ SNAKE @ ULTRA"
+              <input type="text" id="input-title" value="" placeholder="e.g. DJ SNAKE @ ULTRA"
                      oninput="updatePreviewOverlay()"
                      class="w-full bg-surface-850 border border-surface-800 rounded-xl px-3.5 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition font-medium">
             </div>
@@ -527,6 +536,24 @@
 
         <!-- Right: Social Queue Controls (7 cols) -->
         <div class="md:col-span-7 space-y-4">
+
+          <!-- Connected Accounts (poster backend credentials) -->
+          <div id="connections-panel" class="bg-surface-900 border border-surface-800 rounded-2xl p-5 shadow-xl space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div>
+                <h3 class="text-xs font-semibold text-purple-400 tracking-wider uppercase flex items-center">
+                  <span class="mr-1.5">🔗</span> Connected Accounts
+                </h3>
+                <p class="text-[11px] text-gray-500 mt-0.5">Permissions live on the posting backend so queued clips can publish automatically.</p>
+              </div>
+              <button type="button" onclick="refreshStatus()" class="text-[11px] text-purple-400 hover:text-purple-300 shrink-0">Refresh</button>
+            </div>
+            <p id="connections-host-hint" class="text-[10px] text-gray-600"></p>
+            <div id="connections-list" class="space-y-2">
+              <!-- Filled by renderConnections() -->
+            </div>
+            <p id="connections-action-hint" class="hidden text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2"></p>
+          </div>
           
           <!-- Channels & Schedule Card -->
           <div class="bg-surface-900 border border-surface-800 rounded-2xl p-5 shadow-xl space-y-4">
@@ -540,19 +567,28 @@
 
             <!-- Platform Checkboxes -->
             <div class="grid grid-cols-3 gap-2.5">
-              <label class="flex items-center space-x-2 bg-surface-850 px-3 py-2.5 rounded-xl border border-surface-800 text-xs cursor-pointer hover:border-purple-500 transition">
-                <input type="checkbox" id="post-yt" checked class="rounded text-purple-600 bg-surface-900 border-surface-800">
-                <span class="font-medium text-white">YouTube Shorts</span>
+              <label id="label-post-yt" class="flex flex-col gap-1 bg-surface-850 px-3 py-2.5 rounded-xl border border-surface-800 text-xs cursor-pointer hover:border-purple-500 transition">
+                <span class="flex items-center space-x-2">
+                  <input type="checkbox" id="post-yt" checked class="rounded text-purple-600 bg-surface-900 border-surface-800">
+                  <span class="font-medium text-white">YouTube Shorts</span>
+                </span>
+                <span id="hint-post-yt" class="text-[10px] text-gray-500 pl-6">Checking…</span>
               </label>
 
-              <label class="flex items-center space-x-2 bg-surface-850 px-3 py-2.5 rounded-xl border border-surface-800 text-xs cursor-pointer hover:border-purple-500 transition">
-                <input type="checkbox" id="post-ig" checked class="rounded text-purple-600 bg-surface-900 border-surface-800">
-                <span class="font-medium text-white">Instagram Reels</span>
+              <label id="label-post-ig" class="flex flex-col gap-1 bg-surface-850 px-3 py-2.5 rounded-xl border border-surface-800 text-xs cursor-pointer hover:border-purple-500 transition">
+                <span class="flex items-center space-x-2">
+                  <input type="checkbox" id="post-ig" checked class="rounded text-purple-600 bg-surface-900 border-surface-800">
+                  <span class="font-medium text-white">Instagram Reels</span>
+                </span>
+                <span id="hint-post-ig" class="text-[10px] text-gray-500 pl-6">Checking…</span>
               </label>
 
-              <label class="flex items-center space-x-2 bg-surface-850 px-3 py-2.5 rounded-xl border border-surface-800 text-xs cursor-pointer hover:border-purple-500 transition">
-                <input type="checkbox" id="post-tt" checked class="rounded text-purple-600 bg-surface-900 border-surface-800">
-                <span class="font-medium text-white">TikTok</span>
+              <label id="label-post-tt" class="flex flex-col gap-1 bg-surface-850 px-3 py-2.5 rounded-xl border border-surface-800 text-xs cursor-pointer hover:border-purple-500 transition">
+                <span class="flex items-center space-x-2">
+                  <input type="checkbox" id="post-tt" checked class="rounded text-purple-600 bg-surface-900 border-surface-800">
+                  <span class="font-medium text-white">TikTok</span>
+                </span>
+                <span id="hint-post-tt" class="text-[10px] text-gray-500 pl-6">Checking…</span>
               </label>
             </div>
 
@@ -588,7 +624,7 @@
               </div>
 
               <div id="schedule-time-wrap" class="hidden mt-2.5">
-                <label class="block text-[11px] font-medium text-gray-400 mb-1">Select Date &amp; Time</label>
+                <label class="block text-[11px] font-medium text-gray-400 mb-1">Select Date &amp; Time <span class="text-gray-500">(your local timezone)</span></label>
                 <input type="datetime-local" id="input-scheduled-at"
                        class="w-full bg-surface-850 border border-surface-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-purple-500">
               </div>
@@ -894,11 +930,11 @@
     }
 
     function useSampleVideo() {
-      document.getElementById('input-url').value = "clip_monolink_-_burning_man_2025.mp4";
+      document.getElementById('input-url').value = "workspace/renders/clip_monolink_-_burning_man_2025.mp4";
       document.getElementById('input-start').value = "00:00:00";
       document.getElementById('input-end').value = "00:00:05";
       document.getElementById('input-title').value = "MONOLINK - BURNING MAN";
-      fetchedSegmentPath = "clip_monolink_-_burning_man_2025.mp4";
+      fetchedSegmentPath = "workspace/renders/clip_monolink_-_burning_man_2025.mp4";
       updateDurationPill();
       logToTerminal("[Info] Pre-filled with local sample video.");
     }
@@ -1186,11 +1222,37 @@
         return;
       }
 
+      const disconnected = platforms.filter(p => {
+        const map = { youtube: 'post-yt', instagram: 'post-ig', tiktok: 'post-tt' };
+        const cb = document.getElementById(map[p]);
+        return cb && cb.disabled;
+      });
+      if (disconnected.length) {
+        alert(`Connect these accounts first: ${disconnected.join(', ')}`);
+        document.getElementById('connections-panel')?.scrollIntoView({ behavior: 'smooth' });
+        return;
+      }
+
       const scheduleMode = document.querySelector('input[name="schedule_mode"]:checked')?.value || 'now';
       const scheduledAtRaw = document.getElementById('input-scheduled-at').value;
       if (scheduleMode === 'later' && !scheduledAtRaw) {
         alert("Please select a scheduled date and time!");
         return;
+      }
+
+      // datetime-local is wall-clock local time with no offset — convert to real ISO UTC
+      let scheduledAtIso = null;
+      if (scheduleMode === 'later' && scheduledAtRaw) {
+        const local = new Date(scheduledAtRaw);
+        if (Number.isNaN(local.getTime())) {
+          alert("Invalid scheduled date/time.");
+          return;
+        }
+        if (local.getTime() <= Date.now() + 15_000) {
+          alert("Scheduled time must be in the future (local time).");
+          return;
+        }
+        scheduledAtIso = local.toISOString();
       }
 
       const url = document.getElementById('input-url').value.trim();
@@ -1202,9 +1264,10 @@
       btn.disabled = true;
       btn.classList.add('opacity-50');
 
-      logToTerminal(`[Queue] Submitting clip "${title || currentVideoPath}" to Supabase queue...`);
+      logToTerminal(`[Queue] Uploading clip "${title || currentVideoPath}" to backend + Supabase...`);
 
       try {
+        const caption = document.getElementById('post-caption')?.value?.trim() || '';
         const res = await fetch('/api/queue-post', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1212,11 +1275,12 @@
             url,
             video: currentVideoPath,
             title,
+            caption,
             start,
             end,
             platforms,
             schedule_mode: scheduleMode,
-            scheduled_at: scheduleMode === 'later' ? scheduledAtRaw : null
+            scheduled_at: scheduledAtIso
           })
         });
         const data = await res.json();
@@ -1233,9 +1297,16 @@
         const banner = document.getElementById('queue-result-banner');
         const detail = document.getElementById('queue-result-detail');
         const clipId = data.data?.clip?.id || 'OK';
+        const storageUrl = data.data?.storage_url || `clips/${clipId}/clip.mp4`;
         banner.classList.remove('hidden');
-        detail.textContent = `Clip ID #${clipId} registered. Channels: ${platforms.join(', ')} · Schedule: ${scheduleMode === 'later' ? scheduledAtRaw : 'ASAP'}. Remote poster will handle publishing.`;
-        logToTerminal(`[DB] Clip registered successfully (ID: ${clipId}).`);
+        const whenLabel = scheduleMode === 'later'
+          ? `${scheduledAtRaw} (local) → ${scheduledAtIso}`
+          : 'ASAP';
+        detail.textContent = `Clip ID #${clipId} uploaded (${storageUrl}). Channels: ${platforms.join(', ')} · Schedule: ${whenLabel}. Remote poster will handle publishing.`;
+        logToTerminal(`[Upload] Clip registered + uploaded successfully (ID: ${clipId}). Schedule: ${whenLabel}`);
+        // Local file was deleted after upload — clear preview path
+        currentVideoPath = '';
+        refreshStatus();
       } catch (err) {
         alert(`Server error: ${err}`);
         btn.disabled = false;
@@ -1475,10 +1546,161 @@
             queueDb.className = 'px-2 py-0.5 text-[10px] rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20';
           }
         }
+
+        renderConnections(data.connections, data.connections_source, data.connections_error);
         renderVideoList();
+
+        // Keep polling while a connect browser flow is running
+        const platforms = (data.connections && data.connections.platforms) || {};
+        const anyRunning = Object.values(platforms).some(p => p && p.setup && p.setup.running);
+        if (anyRunning && !window._connPollTimer) {
+          window._connPollTimer = setInterval(() => refreshStatus(), 3000);
+        } else if (!anyRunning && window._connPollTimer) {
+          clearInterval(window._connPollTimer);
+          window._connPollTimer = null;
+        }
       } catch (err) {
         console.error("Status error:", err);
       }
+    }
+
+    function renderConnections(connections, source, error) {
+      const list = document.getElementById('connections-list');
+      const hostHint = document.getElementById('connections-host-hint');
+      const badge = document.getElementById('badge-connections');
+      if (!list) return;
+
+      const platforms = (connections && connections.platforms) || {};
+      const order = [
+        { key: 'youtube', checkbox: 'post-yt', hint: 'hint-post-yt', labelEl: 'label-post-yt' },
+        { key: 'instagram', checkbox: 'post-ig', hint: 'hint-post-ig', labelEl: 'label-post-ig' },
+        { key: 'tiktok', checkbox: 'post-tt', hint: 'hint-post-tt', labelEl: 'label-post-tt' },
+      ];
+
+      if (hostHint) {
+        if (error) {
+          hostHint.textContent = `Poster unreachable (${error}). Showing local fallback.`;
+          hostHint.className = 'text-[10px] text-amber-400/80';
+        } else {
+          const host = (connections && connections.host) || source || 'unknown';
+          hostHint.textContent = host === 'poster'
+            ? 'Credentials are stored on the posting server (used by the auto-post worker).'
+            : 'Using local credentials (set CLIP_API_BASE_URL to manage the poster backend).';
+          hostHint.className = 'text-[10px] text-gray-600';
+        }
+      }
+
+      let connectedCount = 0;
+      list.innerHTML = '';
+
+      order.forEach(({ key, checkbox, hint, labelEl }) => {
+        const info = platforms[key] || {};
+        const connected = !!info.connected;
+        const running = !!(info.setup && info.setup.running);
+        const canConnect = info.can_connect !== false;
+        if (connected) connectedCount += 1;
+
+        const statusColor = connected
+          ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
+          : running
+            ? 'text-amber-300 border-amber-500/30 bg-amber-500/10'
+            : 'text-gray-400 border-surface-750 bg-surface-850';
+        const statusDot = connected ? 'bg-emerald-400' : running ? 'bg-amber-400 animate-pulse' : 'bg-gray-500';
+        const statusText = connected ? 'Connected' : running ? 'Waiting for login…' : 'Not connected';
+
+        const row = document.createElement('div');
+        row.className = `flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${statusColor}`;
+        row.innerHTML = `
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 text-xs font-semibold text-white">
+              <span class="w-1.5 h-1.5 rounded-full ${statusDot}"></span>
+              <span>${info.label || key}</span>
+              <span class="font-normal text-[10px] opacity-80">${statusText}</span>
+            </div>
+            <div class="text-[10px] text-gray-400 mt-0.5 truncate">${info.detail || ''}</div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            ${connected
+              ? `<button type="button" onclick="disconnectPlatform('${key}')" class="text-[10px] px-2 py-1 rounded-lg border border-surface-700 text-gray-300 hover:text-white hover:border-red-400/40">Disconnect</button>`
+              : `<button type="button" onclick="connectPlatform('${key}')" ${(!canConnect || running) ? 'disabled' : ''}
+                   class="text-[10px] px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-medium disabled:opacity-40 disabled:cursor-not-allowed">
+                   ${running ? 'Connecting…' : 'Connect'}
+                 </button>`
+            }
+          </div>
+        `;
+        list.appendChild(row);
+
+        const cb = document.getElementById(checkbox);
+        const hintEl = document.getElementById(hint);
+        const label = document.getElementById(labelEl);
+        if (hintEl) {
+          hintEl.textContent = connected ? 'Ready to post' : (running ? 'Login in progress' : 'Connect account first');
+          hintEl.className = `text-[10px] pl-6 ${connected ? 'text-emerald-400' : 'text-amber-400/90'}`;
+        }
+        if (cb) {
+          if (!connected && !running) {
+            cb.checked = false;
+            cb.disabled = true;
+          } else if (connected) {
+            cb.disabled = false;
+            if (!cb.dataset.userTouched) cb.checked = true;
+          }
+          cb.onchange = () => { cb.dataset.userTouched = '1'; };
+        }
+        if (label) {
+          label.classList.toggle('opacity-50', !connected && !running);
+          label.classList.toggle('border-emerald-500/30', connected);
+        }
+      });
+
+      if (badge) {
+        badge.textContent = `Accounts: ${connectedCount}/3`;
+        badge.className = connectedCount === 3
+          ? 'px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[11px] hover:border-emerald-400/40 transition'
+          : connectedCount > 0
+            ? 'px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 text-[11px] hover:border-amber-400/40 transition'
+            : 'px-2.5 py-1 rounded-full bg-surface-800 text-gray-400 border border-surface-750 text-[11px] hover:border-purple-500/40 transition';
+      }
+    }
+
+    async function connectPlatform(platform) {
+      const hint = document.getElementById('connections-action-hint');
+      if (hint) {
+        hint.classList.remove('hidden');
+        hint.textContent = `Starting ${platform} login on the posting server — a browser will open there. Complete login, then this panel will update.`;
+      }
+      logToTerminal(`[Connections] Connecting ${platform} on poster backend…`);
+      try {
+        const res = await fetch(`/api/connections/${platform}/connect`, { method: 'POST' });
+        const data = await res.json();
+        if (!data.success) {
+          alert(data.error || data.detail || `Failed to connect ${platform}`);
+          logToTerminal(`[Error] Connect ${platform}: ${data.error || data.detail}`);
+        } else {
+          logToTerminal(`[Connections] ${data.message || 'Connect started'}`);
+          if (hint) hint.textContent = data.message || hint.textContent;
+        }
+      } catch (err) {
+        alert(`Connect error: ${err}`);
+      }
+      refreshStatus();
+    }
+
+    async function disconnectPlatform(platform) {
+      if (!confirm(`Disconnect ${platform}? The poster will stop being able to publish there until you reconnect.`)) return;
+      try {
+        const res = await fetch(`/api/connections/${platform}/disconnect`, { method: 'POST' });
+        const data = await res.json();
+        if (!data.success) {
+          alert(data.error || data.detail || `Failed to disconnect ${platform}`);
+        } else {
+          logToTerminal(`[Connections] Disconnected ${platform}`);
+        }
+      } catch (err) {
+        alert(`Disconnect error: ${err}`);
+      }
+      refreshStatus();
     }
 
     // =========================================================================

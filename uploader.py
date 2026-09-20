@@ -1290,8 +1290,9 @@ def post_to_all(
             print(f"  [OK] [{p.upper()}] Formatted and ready for publish.")
 
         if move_to_posted:
-            os.makedirs("posted", exist_ok=True)
-            dest = os.path.join("posted", os.path.basename(video_path))
+            posted_dir = os.path.join("workspace", "posted")
+            os.makedirs(posted_dir, exist_ok=True)
+            dest = os.path.join(posted_dir, os.path.basename(video_path))
             if os.path.abspath(video_path) != os.path.abspath(dest):
                 try:
                     import shutil
@@ -1300,7 +1301,7 @@ def post_to_all(
                     for r in results.values():
                         r["posted_file"] = dest
                 except Exception as e:
-                    print(f"\n[Warning] Could not move video to posted/: {e}")
+                    print(f"\n[Warning] Could not move video to workspace/posted/: {e}")
 
         return results
 
@@ -1396,8 +1397,9 @@ def post_to_all(
     results = ordered
 
     if move_to_posted and any(outcome.get("success") for outcome in results.values()):
-        os.makedirs("posted", exist_ok=True)
-        dest = os.path.join("posted", os.path.basename(video_path))
+        posted_dir = os.path.join("workspace", "posted")
+        os.makedirs(posted_dir, exist_ok=True)
+        dest = os.path.join(posted_dir, os.path.basename(video_path))
         if os.path.abspath(video_path) != os.path.abspath(dest):
             try:
                 import shutil
@@ -1406,7 +1408,7 @@ def post_to_all(
                 for outcome in results.values():
                     outcome["posted_file"] = dest
             except Exception as e:
-                print(f"\n[Warning] Could not move video to posted/: {e}")
+                print(f"\n[Warning] Could not move video to workspace/posted/: {e}")
 
     print("\n" + "=" * 60)
     print("Summary:")
@@ -1470,6 +1472,7 @@ def main():
     p.add_argument("--config", default="config.json", help="Path to credentials config.json (default: config.json)")
     p.add_argument("--dry-run", action="store_true", help="Simulate upload without making live API calls")
     p.add_argument("--setup", action="store_true", help="Run interactive setup wizard to configure credentials")
+    p.add_argument("--setup-youtube", action="store_true", help="Run Google OAuth and save YouTube token.json")
     p.add_argument("--setup-tiktok", action="store_true", help="Open browser to log into TikTok and save session")
     p.add_argument("--setup-instagram", action="store_true", help="Open browser to log into Instagram and save session")
     p.add_argument("--no-move", action="store_true", help="Do not move video to posted/ after upload")
@@ -1478,6 +1481,49 @@ def main():
 
     if args.setup:
         run_setup_wizard()
+        return
+
+    if args.setup_youtube:
+        cfg = load_config(args.config)
+        try:
+            from google.auth.transport.requests import Request
+            from google.oauth2.credentials import Credentials
+            from google_auth_oauthlib.flow import InstalledAppFlow
+        except ImportError:
+            sys.exit("pip install google-api-python-client google-auth-oauthlib")
+        secrets = cfg["youtube"].get("client_secrets_file", "client_secrets.json")
+        token_file = cfg["youtube"].get("token_file", "token.json")
+        if not os.path.isfile(secrets):
+            if os.path.isfile(f"{secrets}.json"):
+                secrets = f"{secrets}.json"
+            elif os.path.isfile("client_secrets.json.json"):
+                secrets = "client_secrets.json.json"
+            else:
+                sys.exit(f"Missing {secrets}. Place Google OAuth desktop client JSON here.")
+        scopes = ["https://www.googleapis.com/auth/youtube.upload"]
+        creds = None
+        if os.path.exists(token_file):
+            try:
+                creds = Credentials.from_authorized_user_file(token_file, scopes)
+            except Exception:
+                creds = None
+        if creds and creds.valid:
+            print("[OK] YouTube already connected.")
+            return
+        if creds and creds.expired and getattr(creds, "refresh_token", None):
+            try:
+                creds.refresh(Request())
+                with open(token_file, "w", encoding="utf-8") as f:
+                    f.write(creds.to_json())
+                print(f"[OK] YouTube token refreshed → {token_file}")
+                return
+            except Exception:
+                creds = None
+        flow = InstalledAppFlow.from_client_secrets_file(secrets, scopes)
+        creds = flow.run_local_server(port=0)
+        with open(token_file, "w", encoding="utf-8") as f:
+            f.write(creds.to_json())
+        print(f"[OK] YouTube connected. Token saved to {token_file}")
         return
 
     if args.setup_tiktok:

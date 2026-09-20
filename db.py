@@ -91,6 +91,26 @@ def is_configured() -> bool:
         return False
 
 
+CLIP_SELECT = (
+    "id, youtube_url, youtube_video_id, title, caption, tags, "
+    "start_time, end_time, storage_url, posted, scheduled_at, created_at, updated_at, "
+    "channels(id, platform, status, post_url, error_message, posted_at)"
+)
+
+ALLOWED_PLATFORMS = ("youtube", "instagram", "tiktok")
+ALLOWED_CHANNEL_STATUSES = ("pending", "success", "failed")
+_UNSET = object()
+
+LIFECYCLE_LABELS = {
+    "needs_video": "Needs video",
+    "queued": "Queued",
+    "scheduled": "Scheduled",
+    "partial": "Partial",
+    "posted": "Posted",
+    "failed": "Failed",
+}
+
+
 def find_clips_by_youtube_url(url: str) -> list[dict[str, Any]]:
     """
     Find existing clips that share this YouTube source.
@@ -103,10 +123,7 @@ def find_clips_by_youtube_url(url: str) -> list[dict[str, Any]]:
     normalized = normalize_youtube_url(url)
     video_id = extract_youtube_video_id(url)
 
-    query = client.table("clips").select(
-        "id, youtube_url, youtube_video_id, title, start_time, end_time, "
-        "storage_url, posted, scheduled_at, created_at"
-    )
+    query = client.table("clips").select(CLIP_SELECT)
 
     if video_id:
         result = (
@@ -124,16 +141,41 @@ def find_clips_by_youtube_url(url: str) -> list[dict[str, Any]]:
     return list(result.data or [])
 
 
+def get_clip_by_id(clip_id: str) -> dict[str, Any] | None:
+    """Fetch a single clip by UUID, including channel rows when available."""
+    client = get_supabase()
+    if client is None:
+        return None
+
+    clean = (clip_id or "").strip()
+    if not clean:
+        return None
+
+    result = (
+        client.table("clips")
+        .select(CLIP_SELECT)
+        .eq("id", clean)
+        .limit(1)
+        .execute()
+    )
+    if result.data:
+        return result.data[0]
+    return None
+
+
 def parse_scheduled_at(value: Any) -> str | None:
     """
     Accept ISO datetime string, or None / '' / 'now' meaning immediate (store null).
-    Returns ISO timestamptz string for Supabase, or None for immediate.
+    Returns ISO timestamptz string (UTC) for Supabase, or None for immediate.
+
+    Browser datetime-local values have no timezone (e.g. 2026-09-17T21:32).
+    Those are treated as the *machine's local time*, then converted to UTC.
     """
     if value is None:
         return None
     if isinstance(value, datetime):
-        dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-        return dt.isoformat()
+        dt = value if value.tzinfo else value.astimezone()
+        return dt.astimezone(timezone.utc).isoformat()
 
     text = str(value).strip()
     if not text or text.lower() in ("now", "immediate", "asap"):
@@ -145,11 +187,25 @@ def parse_scheduled_at(value: Any) -> str | None:
     try:
         dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
         if dt.tzinfo is None:
-            # Treat naive local-looking values as UTC for the queue worker
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.isoformat()
+            # Naive = user's local wall clock from datetime-local
+            local_tz = datetime.now().astimezone().tzinfo
+            dt = dt.replace(tzinfo=local_tz)
+        return dt.astimezone(timezone.utc).isoformat()
     except ValueError:
         raise ValueError(f"Invalid scheduled_at value: {value!r}")
+
+
+def _normalize_tags(tags: Any) -> list[str] | None:
+    """Accept list or comma-separated string; return clean list or None."""
+    if tags is None:
+        return None
+    if isinstance(tags, str):
+        items = [t.strip().lstrip("#") for t in tags.split(",") if t.strip()]
+    elif isinstance(tags, (list, tuple)):
+        items = [str(t).strip().lstrip("#") for t in tags if str(t).strip()]
+    else:
+        return None
+    return items or None
 
 
 def save_clip(
@@ -157,6 +213,8 @@ def save_clip(
     youtube_url: str,
     storage_url: str | None = None,
     title: str | None = None,
+    caption: str | None = None,
+    tags: Any = None,
     start_time: str | None = None,
     end_time: str | None = None,
     scheduled_at: Any = None,
@@ -164,7 +222,7 @@ def save_clip(
 ) -> dict[str, Any]:
     """
     Insert a clip row and pending channel rows for the remote posting queue.
-    Does not upload/post — another server will pick these up.
+    Video bytes are uploaded separately to the poster backend.
     """
     client = get_supabase()
     if client is None:
@@ -176,11 +234,14 @@ def save_clip(
     normalized = normalize_youtube_url(youtube_url)
     video_id = extract_youtube_video_id(youtube_url)
     sched = parse_scheduled_at(scheduled_at)
+    tag_list = _normalize_tags(tags)
 
     row = {
         "youtube_url": normalized,
         "youtube_video_id": video_id,
         "title": title or None,
+        "caption": (caption or "").strip() or None,
+        "tags": tag_list,
         "start_time": start_time or None,
         "end_time": end_time or None,
         "storage_url": storage_url or None,
@@ -214,3 +275,286 @@ def save_clip(
         "clip": clip,
         "channels": list(channels_result.data or []),
     }
+
+
+def update_clip_storage_url(clip_id: str, storage_url: str) -> dict[str, Any]:
+    """Point a clip row at the backend-stored video path after upload."""
+    client = get_supabase()
+    if client is None:
+        raise RuntimeError("Supabase is not configured.")
+
+    result = (
+        client.table("clips")
+        .update({"storage_url": storage_url})
+        .eq("id", clip_id)
+        .execute()
+    )
+    if not result.data:
+        raise RuntimeError(f"Failed to update storage_url for clip {clip_id}.")
+    return result.data[0]
+
+
+def list_clips(limit: int = 300) -> list[dict[str, Any]]:
+    """Return recent clips with nested channel rows, newest first."""
+    client = get_supabase()
+    if client is None:
+        return []
+
+    result = (
+        client.table("clips")
+        .select(CLIP_SELECT)
+        .order("created_at", desc=True)
+        .limit(max(1, min(int(limit), 1000)))
+        .execute()
+    )
+    return list(result.data or [])
+
+
+def _parse_iso_dt(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _is_future_schedule(scheduled_at: Any) -> bool:
+    dt = _parse_iso_dt(scheduled_at)
+    if dt is None:
+        return False
+    return dt > datetime.now(timezone.utc)
+
+
+def derive_lifecycle(clip: dict[str, Any]) -> str:
+    """
+    Compute a single UI status from posted + per-platform channel rows.
+
+    posted      — every channel succeeded
+    partial     — mix of success and failed/pending (including mid-post)
+    failed      — every channel failed
+    needs_video — no storage_url yet
+    scheduled   — queued for a future time
+    queued      — ready for the worker (or waiting to be picked up)
+    """
+    channels = clip.get("channels") or []
+    statuses = [str(c.get("status") or "pending") for c in channels]
+    n_success = sum(1 for s in statuses if s == "success")
+    n_failed = sum(1 for s in statuses if s == "failed")
+    n_pending = sum(1 for s in statuses if s == "pending")
+    n = len(statuses)
+    has_video = bool(clip.get("storage_url"))
+
+    if n and n_success == n:
+        return "posted"
+    if n_success > 0 and (n_failed > 0 or n_pending > 0):
+        return "partial"
+    if n and n_failed == n:
+        return "failed"
+    if not has_video:
+        return "needs_video"
+    if _is_future_schedule(clip.get("scheduled_at")):
+        return "scheduled"
+    return "queued"
+
+
+def enrich_clip(clip: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Attach derived lifecycle fields used by the queue UI."""
+    if not clip:
+        return None
+
+    channels = list(clip.get("channels") or [])
+    channels.sort(
+        key=lambda c: ALLOWED_PLATFORMS.index(c.get("platform"))
+        if c.get("platform") in ALLOWED_PLATFORMS
+        else 99
+    )
+
+    counts = {"pending": 0, "success": 0, "failed": 0, "total": len(channels)}
+    for ch in channels:
+        status = str(ch.get("status") or "pending")
+        if status in counts:
+            counts[status] += 1
+
+    lifecycle = derive_lifecycle(clip)
+    scheduled_future = _is_future_schedule(clip.get("scheduled_at"))
+    due = (
+        not clip.get("posted")
+        and bool(clip.get("storage_url"))
+        and counts["pending"] > 0
+        and not scheduled_future
+    )
+
+    out = dict(clip)
+    out["channels"] = channels
+    out["lifecycle"] = lifecycle
+    out["lifecycle_label"] = LIFECYCLE_LABELS.get(lifecycle, lifecycle)
+    out["channel_counts"] = counts
+    out["is_scheduled"] = scheduled_future
+    out["is_due"] = due
+    out["has_video"] = bool(clip.get("storage_url"))
+    out["in_progress"] = lifecycle in ("queued", "scheduled", "needs_video") or (
+        lifecycle == "partial" and counts["pending"] > 0
+    )
+    return out
+
+
+def lifecycle_counts(clips: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {
+        "all": len(clips),
+        "in_progress": 0,
+        "queued": 0,
+        "scheduled": 0,
+        "needs_video": 0,
+        "partial": 0,
+        "posted": 0,
+        "failed": 0,
+    }
+    for clip in clips:
+        life = clip.get("lifecycle") or derive_lifecycle(clip)
+        if life in counts:
+            counts[life] += 1
+        if clip.get("in_progress") or life in ("queued", "scheduled", "needs_video") or (
+            life == "partial" and (clip.get("channel_counts") or {}).get("pending", 0) > 0
+        ):
+            counts["in_progress"] += 1
+    return counts
+
+
+def update_clip(
+    clip_id: str,
+    *,
+    posted: bool | None = None,
+    scheduled_at: Any = _UNSET,
+) -> dict[str, Any]:
+    """Update overall queue flags on a clip row."""
+    client = get_supabase()
+    if client is None:
+        raise RuntimeError("Supabase is not configured.")
+
+    payload: dict[str, Any] = {}
+    if posted is not None:
+        payload["posted"] = bool(posted)
+    if scheduled_at is not _UNSET:
+        payload["scheduled_at"] = parse_scheduled_at(scheduled_at)
+
+    if not payload:
+        existing = get_clip_by_id(clip_id)
+        if not existing:
+            raise RuntimeError(f"Clip {clip_id} was not found.")
+        return existing
+
+    result = (
+        client.table("clips")
+        .update(payload)
+        .eq("id", clip_id)
+        .execute()
+    )
+    if not result.data:
+        raise RuntimeError(f"Failed to update clip {clip_id}.")
+    updated = get_clip_by_id(clip_id)
+    return updated or result.data[0]
+
+
+def update_channel_status(
+    channel_id: str,
+    status: str,
+    *,
+    post_url: str | None = _UNSET,
+    error_message: str | None = _UNSET,
+) -> dict[str, Any]:
+    """Set a platform row to pending / success / failed."""
+    client = get_supabase()
+    if client is None:
+        raise RuntimeError("Supabase is not configured.")
+
+    clean_status = (status or "").strip().lower()
+    if clean_status not in ALLOWED_CHANNEL_STATUSES:
+        raise ValueError(f"Invalid channel status: {status!r}")
+
+    payload: dict[str, Any] = {"status": clean_status}
+    if clean_status == "pending":
+        payload["error_message"] = None
+        payload["posted_at"] = None
+        if post_url is _UNSET:
+            payload["post_url"] = None
+    elif clean_status == "success":
+        payload["posted_at"] = datetime.now(timezone.utc).isoformat()
+        payload["error_message"] = None
+    elif clean_status == "failed":
+        if error_message is _UNSET:
+            payload["error_message"] = "Marked failed from queue UI"
+        else:
+            payload["error_message"] = (error_message or "Unknown error")[:2000]
+
+    if post_url is not _UNSET:
+        payload["post_url"] = post_url
+    if error_message is not _UNSET and clean_status != "success":
+        payload["error_message"] = (
+            None if error_message is None else str(error_message)[:2000]
+        )
+
+    result = (
+        client.table("channels")
+        .update(payload)
+        .eq("id", channel_id)
+        .execute()
+    )
+    if not result.data:
+        raise RuntimeError(f"Failed to update channel {channel_id}.")
+    return result.data[0]
+
+
+def reset_channels(
+    clip_id: str,
+    *,
+    platforms: list[str] | None = None,
+    from_statuses: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Set matching channel rows back to pending so the worker will retry them.
+    Returns the updated channel rows.
+    """
+    clip = get_clip_by_id(clip_id)
+    if not clip:
+        raise RuntimeError(f"Clip {clip_id} was not found.")
+
+    wanted_platforms = None
+    if platforms:
+        wanted_platforms = {
+            p.lower().strip()
+            for p in platforms
+            if p and p.lower().strip() in ALLOWED_PLATFORMS
+        }
+
+    wanted_statuses = None
+    if from_statuses:
+        wanted_statuses = {s.lower().strip() for s in from_statuses if s}
+
+    updated: list[dict[str, Any]] = []
+    for ch in clip.get("channels") or []:
+        platform = (ch.get("platform") or "").lower()
+        status = (ch.get("status") or "").lower()
+        if wanted_platforms is not None and platform not in wanted_platforms:
+            continue
+        if wanted_statuses is not None and status not in wanted_statuses:
+            continue
+        updated.append(update_channel_status(ch["id"], "pending"))
+    return updated
+
+
+def delete_clip(clip_id: str) -> dict[str, Any] | None:
+    """Delete a clip row. Channel rows cascade via FK."""
+    client = get_supabase()
+    if client is None:
+        raise RuntimeError("Supabase is not configured.")
+
+    existing = get_clip_by_id(clip_id)
+    if not existing:
+        return None
+
+    client.table("clips").delete().eq("id", clip_id).execute()
+    return existing

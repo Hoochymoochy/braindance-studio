@@ -694,13 +694,18 @@ def main():
             extract_audio(raw_path, audio_output, audio_format=args.audio_format, title=args.title)
             print(f"\nDone! Saved audio to {audio_output}")
         elif args.both:
-            os.makedirs("previews", exist_ok=True)
+            previews_dir = os.path.join("workspace", "previews")
+            os.makedirs(previews_dir, exist_ok=True)
+            out_dir = os.path.dirname(args.output)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
             base, ext = os.path.splitext(args.output)
             if not ext:
                 ext = ".mp4"
+            stem = os.path.basename(base)
             fullscreen_out = f"{base}_fullscreen{ext}"
             blur_out = f"{base}_blur{ext}"
-            compare_out = os.path.join("previews", f"{base}_compare{ext}")
+            compare_out = os.path.join(previews_dir, f"{stem}_compare{ext}")
 
             print("\n========================================")
             print("1/3: Rendering Full Screen (9:16) Short...")
@@ -736,12 +741,18 @@ def main():
             print(f"\nAll done! Successfully generated:")
             print(f"  - Full screen short:      {fullscreen_out}")
             print(f"  - Blurred bars short:     {blur_out}")
-            print(f"  - Side-by-side reference: {compare_out} (saved to previews/)")
+            print(f"  - Side-by-side reference: {compare_out} (saved to workspace/previews/)")
             if args.save_audio:
                 print(f"  - Audio file:             {audio_output}")
         elif mode == "compare":
-            os.makedirs("previews", exist_ok=True)
-            dest = os.path.join("previews", os.path.basename(args.output))
+            previews_dir = os.path.join("workspace", "previews")
+            os.makedirs(previews_dir, exist_ok=True)
+            dest = os.path.join(previews_dir, os.path.basename(args.output))
+            if not dest.lower().endswith(".mp4"):
+                dest = f"{dest}.mp4"
+            if "_compare" not in os.path.basename(dest).lower():
+                stem, ext = os.path.splitext(os.path.basename(dest))
+                dest = os.path.join(previews_dir, f"{stem}_compare{ext or '.mp4'}")
             print("\nRendering Side-by-Side Comparison Video...")
             build_comparison(
                 raw_path, args.title, dest, resolved_font,
@@ -753,6 +764,9 @@ def main():
                 print(f"Saved audio to {audio_output}")
             print(f"\nDone! Saved reference comparison video to {dest}")
         else:
+            out_dir = os.path.dirname(args.output)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
             build_short(
                 raw_path, args.title, args.output, resolved_font, mode, workdir,
                 text_style=args.text_style, color_style=args.color, font_size=args.font_size,
@@ -779,7 +793,7 @@ def main():
                             target_video = fullscreen_out
                             unused_video = blur_out
                     else:
-                        target_video = os.path.join("previews", os.path.basename(args.output)) if mode == "compare" else args.output
+                        target_video = os.path.join("workspace", "previews", os.path.basename(args.output)) if mode == "compare" else args.output
                         unused_video = None
 
                     platforms = [p.strip().lower() for p in args.post.split(",") if p.strip()]

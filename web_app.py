@@ -32,6 +32,198 @@ if sys.platform == "win32":
     except Exception:
         pass
 
+
+# Local media layout (keeps the project root clean)
+WORKSPACE_DIR = "workspace"
+RENDERS_DIR = os.path.join(WORKSPACE_DIR, "renders")
+POSTED_DIR = os.path.join(WORKSPACE_DIR, "posted")
+PREVIEWS_DIR = os.path.join(WORKSPACE_DIR, "previews")
+SEGMENTS_DIR = os.path.join(WORKSPACE_DIR, "segments")
+
+
+def _ensure_workspace_dirs() -> None:
+    """Create workspace subfolders and migrate legacy root folders / loose MP4s."""
+    for path in (WORKSPACE_DIR, RENDERS_DIR, POSTED_DIR, PREVIEWS_DIR, SEGMENTS_DIR):
+        os.makedirs(path, exist_ok=True)
+
+    for legacy_name, dest_dir in (
+        ("posted", POSTED_DIR),
+        ("previews", PREVIEWS_DIR),
+        ("segments", SEGMENTS_DIR),
+    ):
+        if not os.path.isdir(legacy_name):
+            continue
+        try:
+            for name in os.listdir(legacy_name):
+                src = os.path.join(legacy_name, name)
+                dst = os.path.join(dest_dir, name)
+                if os.path.isfile(src) and not os.path.exists(dst):
+                    os.rename(src, dst)
+            if not os.listdir(legacy_name):
+                os.rmdir(legacy_name)
+        except OSError:
+            pass
+
+    # Move loose root MP4s into workspace/renders (or previews if compare)
+    for mp4 in glob.glob("*.mp4"):
+        try:
+            name = os.path.basename(mp4)
+            dest_dir = PREVIEWS_DIR if "_compare" in name.lower() else RENDERS_DIR
+            dest = os.path.join(dest_dir, name)
+            if not os.path.exists(dest):
+                os.rename(mp4, dest)
+        except OSError:
+            pass
+
+
+def _list_studio_mp4s() -> list[str]:
+    """All MP4s the studio cares about (workspace + any leftover root files)."""
+    files = list(glob.glob("*.mp4"))
+    files.extend(glob.glob(os.path.join(WORKSPACE_DIR, "**", "*.mp4"), recursive=True))
+    # Normalize for stable comparison
+    return [os.path.normpath(f) for f in files]
+
+
+def _delete_local_video(path: str) -> None:
+    """Remove a rendered local MP4 after it has been uploaded to the backend."""
+    try:
+        if path and os.path.isfile(path):
+            os.remove(path)
+            JOB_MANAGER.append_log(f"[Upload] Deleted local copy: {path}")
+    except OSError as e:
+        JOB_MANAGER.append_log(f"[Upload] Could not delete local file {path}: {e}")
+
+
+def queue_and_upload_clip(
+    *,
+    youtube_url: str,
+    video_path: str,
+    title: str | None = None,
+    caption: str | None = None,
+    tags: str | list[str] | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    scheduled_at=None,
+    platforms: list[str] | None = None,
+    clip_id: str | None = None,
+) -> dict:
+    """
+    1) Insert metadata into Supabase (or reuse existing clip_id for retry)
+    2) Upload MP4 to poster backend at /api/clips/{id}
+       Backend stores it as clips/{id}/clip.mp4 (local filename is ignored)
+    3) Set storage_url to clips/{id}/clip.mp4 only after transfer succeeds
+    4) Delete the local MP4 only after the full upload+DB update succeeds
+
+    Pass clip_id to retry an upload for an existing Supabase row without
+    re-rendering or inserting a duplicate clip.
+    """
+    from api_client import get_api_base_url, is_api_configured, upload_clip
+    from db import get_clip_by_id, is_configured, save_clip, update_clip_storage_url
+
+    if not is_configured():
+        raise RuntimeError(
+            "Supabase is not configured in .env.\n"
+            "Please add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to your .env file."
+        )
+    if not is_api_configured():
+        raise RuntimeError(
+            "CLIP_API_BASE_URL is not set in .env.\n"
+            "Add e.g. CLIP_API_BASE_URL=https://clips.hoochymoochy.xyz and start the poster server."
+        )
+
+    norm_video = os.path.normpath(video_path).replace("\\", "/")
+    if not os.path.isfile(norm_video):
+        raise FileNotFoundError(f"Video file not found: {video_path}")
+
+    local_name = os.path.basename(norm_video)
+    file_size = os.path.getsize(norm_video)
+    api_base = get_api_base_url()
+    JOB_MANAGER.append_log(
+        f"[Upload] Preparing transfer - local={local_name} "
+        f"({file_size} bytes) -> backend={api_base}"
+    )
+
+    result: dict
+    if clip_id:
+        existing = get_clip_by_id(str(clip_id).strip())
+        if not existing:
+            raise RuntimeError(
+                f"Cannot retry upload: clip {clip_id} was not found in Supabase."
+            )
+        clip_id = str(existing["id"])
+        result = {"clip": existing, "channels": existing.get("channels") or []}
+        JOB_MANAGER.append_log(
+            f"[DB] Reusing existing clip id={clip_id} (retry upload, no re-render)"
+        )
+    else:
+        # Insert queue row first (storage_url filled after upload succeeds)
+        result = save_clip(
+            youtube_url=youtube_url,
+            storage_url=None,
+            title=title or None,
+            caption=caption or None,
+            tags=tags,
+            start_time=start_time or None,
+            end_time=end_time or None,
+            scheduled_at=scheduled_at,
+            platforms=platforms if platforms else None,
+        )
+        clip = result.get("clip") or {}
+        clip_id = clip.get("id")
+        if not clip_id:
+            raise RuntimeError("Supabase insert succeeded but returned no clip id.")
+        JOB_MANAGER.append_log(
+            f"[DB] Clip registered id={clip_id} - uploading video to backend..."
+        )
+
+    try:
+        upload_result = upload_clip(
+            clip_id=str(clip_id),
+            video_path=norm_video,
+            title=title,
+            caption=caption,
+            tags=tags,
+            youtube_url=youtube_url,
+            scheduled_at=scheduled_at if isinstance(scheduled_at, str) else None,
+            platforms=platforms,
+            log=JOB_MANAGER.append_log,
+        )
+    except Exception as e:
+        JOB_MANAGER.append_log(
+            f"[Upload] Backend transfer failed for clip {clip_id}: {e}\n"
+            f"[Upload] Local file kept at {norm_video} - retry without re-rendering "
+            f"via Queue Post (or pass clip_id={clip_id})."
+        )
+        raise
+
+    storage_url = f"clips/{clip_id}/clip.mp4"
+    try:
+        updated = update_clip_storage_url(str(clip_id), storage_url)
+    except Exception as e:
+        JOB_MANAGER.append_log(
+            f"[Upload] File reached backend but Supabase storage_url update failed: {e}\n"
+            f"[Upload] Remote path should be {storage_url}; local file kept for retry."
+        )
+        raise
+
+    result["clip"] = updated
+    result["upload"] = upload_result
+    result["storage_url"] = storage_url
+
+    remote_saved = (upload_result.get("paths") or {}).get("video") or storage_url
+    JOB_MANAGER.append_log(
+        f"[Upload] Success - UUID={clip_id} local={local_name} "
+        f"remote={remote_saved} storage_url={storage_url} "
+        f"bytes={upload_result.get('file_size_bytes', file_size)}"
+    )
+    JOB_MANAGER.append_log(
+        "[Upload] Supabase storage_url set; remote worker can now pick up the clip."
+    )
+
+    _delete_local_video(norm_video)
+    return result
+
+
 # ==============================================================================
 # Global Job Manager (Thread-Safe Subprocess Runner)
 # ==============================================================================
@@ -100,7 +292,7 @@ class JobManager:
             self.append_log(f">> Running: {cmd_str}\n" + "-" * 60)
             try:
                 # Capture existing mp4 timestamps before run
-                pre_files = {f: os.path.getmtime(f) for f in glob.glob("*.mp4")}
+                pre_files = {f: os.path.getmtime(f) for f in _list_studio_mp4s()}
 
                 process = subprocess.Popen(
                     cmd,
@@ -123,9 +315,9 @@ class JobManager:
                 return_code = process.wait()
 
                 # Find any newly created or updated MP4 files
-                post_files = {f: os.path.getmtime(f) for f in glob.glob("*.mp4")}
+                post_files = {f: os.path.getmtime(f) for f in _list_studio_mp4s()}
                 new_or_updated = [
-                    f for f, mtime in post_files.items()
+                    f.replace("\\", "/") for f, mtime in post_files.items()
                     if f not in pre_files or mtime > pre_files[f]
                 ]
 
@@ -133,8 +325,9 @@ class JobManager:
                 found_outputs = []
                 if expected_outputs:
                     for exp in expected_outputs:
-                        if os.path.isfile(exp):
-                            found_outputs.append(exp)
+                        exp_norm = exp.replace("\\", "/")
+                        if os.path.isfile(exp) and exp_norm not in found_outputs:
+                            found_outputs.append(exp_norm)
 
                 for f in new_or_updated:
                     if f not in found_outputs:
@@ -144,6 +337,7 @@ class JobManager:
                     self.current_process = None
                     self.output_videos = found_outputs
                     if return_code == 0:
+                        # Mark finished only after render; upload callback may still fail.
                         self.status = "finished"
                         self.append_log("\n" + "=" * 60)
                         self.append_log("[JobManager] Execution completed successfully!")
@@ -160,8 +354,15 @@ class JobManager:
                         if result is not None:
                             with self.lock:
                                 self.saved_clip = result
+                                self.status = "finished"
+                            self.append_log("[JobManager] Queue + backend upload completed successfully.")
                     except Exception as e:
-                        self.append_log(f"\n[DB] Failed to save clip to Supabase: {e}")
+                        with self.lock:
+                            self.status = "failed"
+                        self.append_log(
+                            f"\n[Upload] Render succeeded but queue/upload failed: {e}\n"
+                            "[Upload] Job marked failed. Local MP4 was kept for retry without re-rendering."
+                        )
             except Exception as e:
                 with self.lock:
                     self.current_process = None
@@ -174,6 +375,58 @@ class JobManager:
 
 
 JOB_MANAGER = JobManager()
+
+CLIP_ID_PATH_RE = re.compile(r"^/api/clips/([A-Za-z0-9_-]+)(/.*)?$")
+
+
+def parse_clip_api_path(path: str):
+    """Return (clip_id, rest) for /api/clips/{id}... or None for other routes."""
+    match = CLIP_ID_PATH_RE.match(path or "")
+    if not match:
+        return None
+    clip_id, rest = match.group(1), match.group(2) or ""
+    if clip_id in ("check-url",):
+        return None
+    return clip_id, rest
+
+
+def _load_enriched_clip(clip_id: str):
+    from db import enrich_clip, get_clip_by_id
+
+    clip = get_clip_by_id(clip_id)
+    return enrich_clip(clip) if clip else None
+
+
+def _attach_poster_presence(clips: list) -> str | None:
+    """Join poster disk status onto clip dicts. Returns poster error if any."""
+    if not clips:
+        return None
+    try:
+        from api_client import is_api_configured, list_remote_clips
+    except Exception:
+        for clip in clips:
+            clip["video_on_poster"] = None
+        return None
+
+    if not is_api_configured():
+        for clip in clips:
+            clip["video_on_poster"] = None
+        return None
+
+    try:
+        remote = list_remote_clips()
+    except Exception as e:
+        for clip in clips:
+            clip["video_on_poster"] = None
+        return str(e)
+
+    stored = {item.get("id"): item for item in (remote.get("clips") or []) if item.get("id")}
+    for clip in clips:
+        info = stored.get(clip.get("id"))
+        clip["video_on_poster"] = bool(info and info.get("video_exists"))
+        if info:
+            clip["video_size_bytes"] = info.get("video_size_bytes")
+    return None
 
 # ==============================================================================
 # HTTP Request Handler & REST API
@@ -199,7 +452,7 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
 
@@ -208,11 +461,23 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         path = parsed.path
 
         if path in ("/", "/index.html"):
-            self.serve_index()
+            self.serve_template("index.html")
+        elif path in ("/clips", "/clips.html"):
+            self.serve_template("clips.html")
         elif path == "/api/status":
             self.handle_api_status()
+        elif path == "/api/connections":
+            self.handle_api_connections()
         elif path == "/api/job":
             self.send_json(JOB_MANAGER.get_state())
+        elif path == "/api/clips":
+            self.handle_api_list_clips()
+        elif parse_clip_api_path(path):
+            clip_id, rest = parse_clip_api_path(path)
+            if rest in ("", "/"):
+                self.handle_api_get_clip(clip_id)
+            else:
+                self.send_json({"success": False, "error": "Unknown API endpoint"}, 404)
         elif path.startswith("/video/"):
             self.serve_video(path[7:])
         else:
@@ -232,6 +497,23 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"success": False, "error": "Invalid JSON"}, 400)
             return
 
+        clip_route = parse_clip_api_path(path)
+        if clip_route:
+            clip_id, rest = clip_route
+            if rest in ("/delete",):
+                self.handle_api_delete_clip(clip_id)
+            elif rest in ("/status",):
+                self.handle_api_clip_status(clip_id, payload)
+            elif rest in ("/retry",):
+                self.handle_api_retry_clip(clip_id, payload)
+            elif rest.startswith("/channels/"):
+                parts = [p for p in rest.split("/") if p]
+                channel_id = parts[1] if len(parts) >= 2 else ""
+                self.handle_api_channel_status(clip_id, channel_id, payload)
+            else:
+                self.send_json({"success": False, "error": "Unknown API endpoint"}, 404)
+            return
+
         if path == "/api/clip":
             self.handle_api_clip(payload)
         elif path == "/api/fetch-segment":
@@ -246,22 +528,44 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/post":
             self.handle_api_post(payload)
         elif path == "/api/setup-tiktok":
-            self.handle_api_setup_tiktok()
+            self.handle_api_setup_platform("tiktok")
         elif path == "/api/setup-instagram":
-            self.handle_api_setup_instagram()
+            self.handle_api_setup_platform("instagram")
+        elif path == "/api/setup-youtube":
+            self.handle_api_setup_platform("youtube")
+        elif path.startswith("/api/connections/") and path.endswith("/connect"):
+            # /api/connections/{platform}/connect
+            parts = path.strip("/").split("/")
+            platform = parts[2] if len(parts) >= 4 else ""
+            self.handle_api_setup_platform(platform)
+        elif path.startswith("/api/connections/") and path.endswith("/disconnect"):
+            parts = path.strip("/").split("/")
+            platform = parts[2] if len(parts) >= 4 else ""
+            self.handle_api_disconnect_platform(platform)
         else:
             self.send_json({"success": False, "error": "Unknown API endpoint"}, 404)
+
+    def do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        clip_route = parse_clip_api_path(path)
+        if clip_route:
+            clip_id, rest = clip_route
+            if rest in ("", "/", "/delete"):
+                self.handle_api_delete_clip(clip_id)
+                return
+        self.send_json({"success": False, "error": "Unknown API endpoint"}, 404)
 
     # --------------------------------------------------------------------------
     # Handlers
     # --------------------------------------------------------------------------
 
-    def serve_index(self):
-        template_path = os.path.join(os.path.dirname(__file__), "templates", "index.html")
+    def serve_template(self, filename: str):
+        template_path = os.path.join(os.path.dirname(__file__), "templates", filename)
         if not os.path.isfile(template_path):
             self.send_response(500)
             self.end_headers()
-            self.wfile.write(b"templates/index.html not found!")
+            self.wfile.write(f"templates/{filename} not found!".encode("utf-8"))
             return
 
         with open(template_path, "rb") as f:
@@ -275,6 +579,9 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(content)
         self.wfile.flush()
         self.close_connection = True
+
+    def serve_index(self):
+        self.serve_template("index.html")
 
     def handle_api_status(self):
         # 1. Check YouTube
@@ -312,26 +619,37 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         tt_ready = os.path.isdir("tiktok_session") and bool(os.listdir("tiktok_session"))
 
         # 4. List MP4 video files by category
-        os.makedirs("posted", exist_ok=True)
-        os.makedirs("previews", exist_ok=True)
+        _ensure_workspace_dirs()
 
-        # Auto-migrate any legacy compare videos in root to previews/
+        # Auto-migrate any legacy compare videos in root to workspace/previews/
         for comp in glob.glob("*_compare.mp4"):
             try:
-                dest = os.path.join("previews", os.path.basename(comp))
+                dest = os.path.join(PREVIEWS_DIR, os.path.basename(comp))
                 if not os.path.exists(dest):
                     os.rename(comp, dest)
             except Exception:
                 pass
 
-        all_root_mp4 = [os.path.basename(f) for f in glob.glob("*.mp4")]
-        active_videos = [f for f in all_root_mp4 if "_compare" not in f]
+        renders_glob = os.path.join(RENDERS_DIR, "*.mp4")
+        active_videos = [
+            os.path.join(RENDERS_DIR, os.path.basename(f)).replace("\\", "/")
+            for f in glob.glob(renders_glob)
+            if "_compare" not in os.path.basename(f).lower()
+        ]
         active_videos.sort(key=lambda f: os.path.getmtime(f) if os.path.isfile(f) else 0, reverse=True)
 
-        posted_videos = [os.path.join("posted", os.path.basename(f)).replace("\\", "/") for f in glob.glob("posted/*.mp4")]
+        posted_glob = os.path.join(POSTED_DIR, "*.mp4")
+        posted_videos = [
+            os.path.join(POSTED_DIR, os.path.basename(f)).replace("\\", "/")
+            for f in glob.glob(posted_glob)
+        ]
         posted_videos.sort(key=lambda f: os.path.getmtime(f) if os.path.isfile(f) else 0, reverse=True)
 
-        preview_videos = [os.path.join("previews", os.path.basename(f)).replace("\\", "/") for f in glob.glob("previews/*.mp4")]
+        preview_glob = os.path.join(PREVIEWS_DIR, "*.mp4")
+        preview_videos = [
+            os.path.join(PREVIEWS_DIR, os.path.basename(f)).replace("\\", "/")
+            for f in glob.glob(preview_glob)
+        ]
         preview_videos.sort(key=lambda f: os.path.getmtime(f) if os.path.isfile(f) else 0, reverse=True)
 
         recent_videos = active_videos + posted_videos + preview_videos
@@ -348,13 +666,116 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             "preview_videos": preview_videos,
             "job": JOB_MANAGER.get_state(),
             "supabase_configured": False,
+            "clip_api_configured": False,
+            "connections": None,
+            "connections_source": "local",
         }
         try:
             from db import is_configured
             data["supabase_configured"] = is_configured()
         except Exception:
             pass
+        try:
+            from api_client import get_connections, is_api_configured
+            data["clip_api_configured"] = is_api_configured()
+            if is_api_configured():
+                try:
+                    data["connections"] = get_connections()
+                    data["connections_source"] = "poster"
+                    # Prefer poster readiness for auto-post (worker uses poster creds)
+                    platforms = (data["connections"] or {}).get("platforms") or {}
+                    data["youtube_ready"] = bool(platforms.get("youtube", {}).get("connected"))
+                    data["instagram_session_exists"] = bool(platforms.get("instagram", {}).get("connected"))
+                    data["tiktok_session_exists"] = bool(platforms.get("tiktok", {}).get("connected"))
+                except Exception as e:
+                    data["connections_error"] = str(e)
+        except Exception:
+            pass
+
+        # Local fallback shape when poster is unreachable
+        if not data.get("connections"):
+            data["connections"] = {
+                "success": True,
+                "host": "local",
+                "platforms": {
+                    "youtube": {
+                        "connected": yt_ready,
+                        "can_connect": yt_ready or os.path.isfile("client_secrets.json") or os.path.isfile("client_secrets.json.json"),
+                        "label": "YouTube Shorts",
+                        "detail": "OAuth token present" if yt_ready else "Not connected (local)",
+                        "setup": {"running": False},
+                    },
+                    "instagram": {
+                        "connected": ig_session_exists or ig_configured,
+                        "can_connect": True,
+                        "label": "Instagram Reels",
+                        "detail": "Session present" if (ig_session_exists or ig_configured) else "Not connected (local)",
+                        "setup": {"running": False},
+                    },
+                    "tiktok": {
+                        "connected": tt_ready,
+                        "can_connect": True,
+                        "label": "TikTok",
+                        "detail": "Session present" if tt_ready else "Not connected (local)",
+                        "setup": {"running": False},
+                    },
+                },
+            }
         self.send_json(data)
+
+    def handle_api_connections(self):
+        """Proxy poster connection status (or local fallback)."""
+        try:
+            from api_client import get_connections, is_api_configured
+            if is_api_configured():
+                self.send_json(get_connections())
+                return
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e), "host": "poster"}, 502)
+            return
+
+        # Local-only fallback when CLIP_API_BASE_URL is unset
+        yt = os.path.isfile("token.json")
+        ig_dir = "instagram_browser"
+        if os.path.isfile("config.json"):
+            try:
+                with open("config.json", "r", encoding="utf-8") as f:
+                    ig_dir = json.load(f).get("instagram", {}).get("session_dir", ig_dir)
+            except Exception:
+                pass
+        ig = (os.path.isdir(ig_dir) and bool(os.listdir(ig_dir))) or (
+            os.path.isfile("instagram_session.json") and os.path.getsize("instagram_session.json") > 0
+        )
+        tt = os.path.isdir("tiktok_session") and bool(os.listdir("tiktok_session"))
+        self.send_json({
+            "success": True,
+            "host": "local",
+            "platforms": {
+                "youtube": {
+                    "connected": yt,
+                    "can_connect": yt or os.path.isfile("client_secrets.json") or os.path.isfile("client_secrets.json.json"),
+                    "label": "YouTube Shorts",
+                    "detail": "OAuth token present" if yt else "Not connected (local)",
+                    "setup": {"running": False},
+                },
+                "instagram": {
+                    "connected": ig,
+                    "can_connect": True,
+                    "label": "Instagram Reels",
+                    "detail": "Session present" if ig else "Not connected (local)",
+                    "setup": {"running": False},
+                },
+                "tiktok": {
+                    "connected": tt,
+                    "can_connect": True,
+                    "label": "TikTok",
+                    "detail": "Session present" if tt else "Not connected (local)",
+                    "setup": {"running": False},
+                },
+            },
+            "all_connected": yt and ig and tt,
+            "any_connected": yt or ig or tt,
+        })
 
     def handle_api_check_url(self, payload: dict):
         url = (payload.get("url") or "").strip()
@@ -391,6 +812,257 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             })
         except Exception as e:
             self.send_json({"success": False, "error": str(e)}, 500)
+
+    def handle_api_list_clips(self):
+        try:
+            from db import enrich_clip, is_configured, lifecycle_counts, list_clips
+        except Exception as e:
+            self.send_json({"success": False, "error": f"Database module error: {e}"}, 500)
+            return
+
+        if not is_configured():
+            self.send_json({
+                "success": True,
+                "configured": False,
+                "clips": [],
+                "counts": lifecycle_counts([]),
+                "message": "Supabase is not configured.",
+            })
+            return
+
+        try:
+            clips = [enrich_clip(c) for c in list_clips()]
+            poster_error = _attach_poster_presence(clips)
+            self.send_json({
+                "success": True,
+                "configured": True,
+                "clips": clips,
+                "counts": lifecycle_counts(clips),
+                "poster_error": poster_error,
+            })
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+
+    def handle_api_get_clip(self, clip_id: str):
+        try:
+            from db import is_configured
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+            return
+
+        if not is_configured():
+            self.send_json({"success": False, "error": "Supabase is not configured."}, 400)
+            return
+
+        try:
+            clip = _load_enriched_clip(clip_id)
+            if not clip:
+                self.send_json({"success": False, "error": "Clip not found."}, 404)
+                return
+            poster_error = _attach_poster_presence([clip])
+            self.send_json({
+                "success": True,
+                "clip": clip,
+                "poster_error": poster_error,
+            })
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+
+    def handle_api_clip_status(self, clip_id: str, payload: dict):
+        try:
+            from db import _UNSET, enrich_clip, is_configured, update_clip
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+            return
+
+        if not is_configured():
+            self.send_json({"success": False, "error": "Supabase is not configured."}, 400)
+            return
+
+        posted = payload.get("posted")
+        if posted is not None:
+            posted = bool(posted)
+
+        scheduled_at = _UNSET
+        if "scheduled_at" in payload:
+            scheduled_at = payload.get("scheduled_at")
+
+        try:
+            updated = update_clip(clip_id, posted=posted, scheduled_at=scheduled_at)
+            clip = enrich_clip(updated)
+            _attach_poster_presence([clip] if clip else [])
+            self.send_json({"success": True, "clip": clip})
+        except ValueError as e:
+            self.send_json({"success": False, "error": str(e)}, 400)
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+
+    def handle_api_channel_status(self, clip_id: str, channel_id: str, payload: dict):
+        try:
+            from db import (
+                ALLOWED_CHANNEL_STATUSES,
+                enrich_clip,
+                get_clip_by_id,
+                is_configured,
+                update_channel_status,
+                update_clip,
+            )
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+            return
+
+        if not is_configured():
+            self.send_json({"success": False, "error": "Supabase is not configured."}, 400)
+            return
+
+        channel_id = (channel_id or "").strip()
+        status = (payload.get("status") or "").strip().lower()
+        if not channel_id:
+            self.send_json({"success": False, "error": "Missing channel id."}, 400)
+            return
+        if status not in ALLOWED_CHANNEL_STATUSES:
+            self.send_json({
+                "success": False,
+                "error": f"Status must be one of: {', '.join(ALLOWED_CHANNEL_STATUSES)}",
+            }, 400)
+            return
+
+        try:
+            existing = get_clip_by_id(clip_id)
+            if not existing:
+                self.send_json({"success": False, "error": "Clip not found."}, 404)
+                return
+            owned = {
+                str(ch.get("id")) for ch in (existing.get("channels") or [])
+            }
+            if channel_id not in owned:
+                self.send_json({
+                    "success": False,
+                    "error": "That platform row does not belong to this clip.",
+                }, 404)
+                return
+
+            kwargs = {}
+            if "post_url" in payload:
+                kwargs["post_url"] = payload.get("post_url") or None
+            if "error_message" in payload:
+                kwargs["error_message"] = payload.get("error_message")
+
+            update_channel_status(channel_id, status, **kwargs)
+            if status == "pending":
+                update_clip(clip_id, posted=False)
+
+            clip = enrich_clip(get_clip_by_id(clip_id))
+            _attach_poster_presence([clip] if clip else [])
+            self.send_json({"success": True, "clip": clip})
+        except ValueError as e:
+            self.send_json({"success": False, "error": str(e)}, 400)
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+
+    def handle_api_retry_clip(self, clip_id: str, payload: dict):
+        try:
+            from db import (
+                enrich_clip,
+                get_clip_by_id,
+                is_configured,
+                reset_channels,
+                update_clip,
+            )
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+            return
+
+        if not is_configured():
+            self.send_json({"success": False, "error": "Supabase is not configured."}, 400)
+            return
+
+        platforms = payload.get("platforms")
+        if isinstance(platforms, str):
+            platforms = [p.strip() for p in platforms.split(",") if p.strip()]
+        elif platforms is not None and not isinstance(platforms, list):
+            platforms = None
+
+        scope = (payload.get("scope") or "failed").strip().lower()
+        from_statuses = None
+        if not platforms:
+            if scope == "failed":
+                from_statuses = ["failed"]
+            elif scope in ("unsuccessful", "all_unsuccessful"):
+                from_statuses = ["failed", "pending"]
+            elif scope == "all":
+                from_statuses = None
+            else:
+                from_statuses = ["failed"]
+
+        try:
+            if not get_clip_by_id(clip_id):
+                self.send_json({"success": False, "error": "Clip not found."}, 404)
+                return
+            updated = reset_channels(
+                clip_id,
+                platforms=platforms,
+                from_statuses=from_statuses,
+            )
+            update_clip(clip_id, posted=False)
+            clip = enrich_clip(get_clip_by_id(clip_id))
+            _attach_poster_presence([clip] if clip else [])
+            self.send_json({
+                "success": True,
+                "reset": len(updated),
+                "clip": clip,
+            })
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+
+    def handle_api_delete_clip(self, clip_id: str):
+        try:
+            from db import delete_clip, enrich_clip, is_configured
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+            return
+
+        if not is_configured():
+            self.send_json({"success": False, "error": "Supabase is not configured."}, 400)
+            return
+
+        remote = None
+        remote_error = None
+        try:
+            deleted = delete_clip(clip_id)
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 500)
+            return
+
+        if not deleted:
+            self.send_json({"success": False, "error": "Clip not found."}, 404)
+            return
+
+        try:
+            from api_client import delete_remote_clip, is_api_configured
+            if is_api_configured():
+                remote = delete_remote_clip(clip_id)
+        except Exception as e:
+            remote_error = str(e)
+
+        file_gone = bool(remote and remote.get("deleted"))
+        message = "Clip removed from the database"
+        if file_gone:
+            message += " and posting server storage."
+        elif remote_error:
+            message += f". Poster file cleanup failed: {remote_error}"
+        elif remote is not None:
+            message += ". No video folder was on the posting server."
+        else:
+            message += "."
+
+        self.send_json({
+            "success": True,
+            "deleted": enrich_clip(deleted),
+            "remote": remote,
+            "remote_error": remote_error,
+            "message": message,
+        })
 
     def handle_api_clip(self, payload: dict):
         url = payload.get("url", "").strip()
@@ -434,8 +1106,9 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         if schedule_mode == "now":
             scheduled_at = None
 
-        # Fail early if user wants to queue but Supabase isn't set up
+        # Fail early if user wants to queue but Supabase / backend aren't set up
         try:
+            from api_client import is_api_configured
             from db import is_configured
             if queue_post and not is_configured():
                 self.send_json({
@@ -449,11 +1122,22 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
                     ),
                 }, 400)
                 return
+            if queue_post and not is_api_configured():
+                self.send_json({
+                    "success": False,
+                    "error": (
+                        "CLIP_API_BASE_URL is not set — cannot upload the video.\n\n"
+                        "Add to .env, then restart:\n"
+                        "  CLIP_API_BASE_URL=https://clips.hoochymoochy.xyz\n\n"
+                        "Make sure the poster FastAPI server is running."
+                    ),
+                }, 400)
+                return
         except Exception as e:
             if queue_post:
                 self.send_json({
                     "success": False,
-                    "error": f"Database module error: {e}",
+                    "error": f"Configuration error: {e}",
                 }, 500)
                 return
 
@@ -483,10 +1167,11 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             run_start = "00:00:00"
             run_end = "99:59:59"
 
-        # Build clean output base name
+        # Build clean output base name under workspace/renders/
+        _ensure_workspace_dirs()
         safe_title = re.sub(r"[^a-zA-Z0-9_\-]+", "_", title.lower()).strip("_")
         base_name = f"clip_{safe_title}" if safe_title else "dj_clip"
-        out_file = f"{base_name}.mp4"
+        out_file = os.path.join(RENDERS_DIR, f"{base_name}.mp4").replace("\\", "/")
 
         cmd = [
             sys.executable, "-u", "main.py",
@@ -507,9 +1192,9 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         if layout == "both":
             cmd.append("--both")
             expected_outputs = [
-                f"{base_name}_fullscreen.mp4",
-                f"{base_name}_blur.mp4",
-                os.path.join("previews", f"{base_name}_compare.mp4").replace("\\", "/"),
+                os.path.join(RENDERS_DIR, f"{base_name}_fullscreen.mp4").replace("\\", "/"),
+                os.path.join(RENDERS_DIR, f"{base_name}_blur.mp4").replace("\\", "/"),
+                os.path.join(PREVIEWS_DIR, f"{base_name}_compare.mp4").replace("\\", "/"),
             ]
         elif layout == "blur":
             cmd.append("--blur")
@@ -549,28 +1234,24 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         def save_to_db(outputs: list[str]):
             if not queue_post:
                 return None
-            try:
-                from db import is_configured, save_clip
-            except Exception as e:
-                JOB_MANAGER.append_log(f"[DB] Import error: {e}")
-                return None
-
-            if not is_configured():
-                JOB_MANAGER.append_log(
-                    "[DB] Supabase not configured — clip was generated locally but not queued."
-                )
-                return None
-
             primary = pick_primary_video(outputs)
-            result = save_clip(
-                youtube_url=url,
-                storage_url=primary,
-                title=title or None,
-                start_time=start,
-                end_time=end,
-                scheduled_at=scheduled_at,
-                platforms=platforms if platforms else None,
-            )
+            if not primary:
+                JOB_MANAGER.append_log("[Upload] No primary video found to upload.")
+                return None
+            try:
+                result = queue_and_upload_clip(
+                    youtube_url=url,
+                    video_path=primary,
+                    title=title or None,
+                    caption=caption or None,
+                    start_time=start,
+                    end_time=end,
+                    scheduled_at=scheduled_at,
+                    platforms=platforms if platforms else None,
+                )
+            except Exception as e:
+                JOB_MANAGER.append_log(f"[Upload] Failed to queue/upload: {e}")
+                raise
             clip = result.get("clip") or {}
             when = scheduled_at or "immediately (queue ASAP)"
             JOB_MANAGER.append_log(
@@ -596,11 +1277,11 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"success": False, "error": "Missing required fields (url, start, or end)."}, 400)
             return
 
-        os.makedirs("segments", exist_ok=True)
+        _ensure_workspace_dirs()
         clean_name = re.sub(r"[^a-zA-Z0-9_\-]+", "_", os.path.basename(url).split("?")[0].lower()).strip("_")
         if not clean_name:
             clean_name = "raw_segment"
-        out_file = os.path.join("segments", f"segment_{clean_name}_{int(time.time())}.mp4").replace("\\", "/")
+        out_file = os.path.join(SEGMENTS_DIR, f"segment_{clean_name}_{int(time.time())}.mp4").replace("\\", "/")
 
         cmd = [
             sys.executable, "-u", "main.py",
@@ -624,11 +1305,14 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         url = payload.get("url", "").strip()
         video = payload.get("video", "").strip()
         title = payload.get("title", "").strip()
+        caption = payload.get("caption", "").strip()
+        tags = payload.get("tags")
         start = payload.get("start", "").strip()
         end = payload.get("end", "").strip()
         platforms = payload.get("platforms", [])
         schedule_mode = (payload.get("schedule_mode") or "now").strip().lower()
         scheduled_at = payload.get("scheduled_at")
+        clip_id = (payload.get("clip_id") or "").strip() or None
 
         if not video:
             self.send_json({"success": False, "error": "No video specified."}, 400)
@@ -639,32 +1323,26 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             self.send_json({"success": False, "error": f"Video file not found: {video}"}, 400)
             return
 
+        if schedule_mode == "now":
+            scheduled_at = None
+
         try:
-            from db import is_configured, save_clip
-            if not is_configured():
-                self.send_json({
-                    "success": False,
-                    "error": (
-                        "Supabase is not configured in .env.\n"
-                        "Please add SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to your .env file."
-                    ),
-                }, 400)
-                return
-
-            if schedule_mode == "now":
-                scheduled_at = None
-
-            result = save_clip(
+            result = queue_and_upload_clip(
                 youtube_url=url or norm_video,
-                storage_url=norm_video,
+                video_path=norm_video,
                 title=title or None,
+                caption=caption or None,
+                tags=tags,
                 start_time=start or None,
                 end_time=end or None,
                 scheduled_at=scheduled_at,
                 platforms=platforms if platforms else None,
+                clip_id=clip_id,
             )
+            clip_id = result.get("clip", {}).get("id")
             JOB_MANAGER.append_log(
-                f"[DB] Clip queued via API id={result.get('clip', {}).get('id')} scheduled_at={scheduled_at or 'ASAP'}"
+                f"[DB] Clip queued+uploaded id={clip_id} "
+                f"scheduled_at={scheduled_at or 'ASAP'}"
             )
             self.send_json({"success": True, "data": result})
         except Exception as e:
@@ -741,15 +1419,57 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
 
         self.send_json({"success": ok, "message": msg})
 
-    def handle_api_setup_tiktok(self):
-        cmd = [sys.executable, "-u", "uploader.py", "--setup-tiktok"]
-        ok, msg = JOB_MANAGER.run_command(cmd)
-        self.send_json({"success": ok, "message": msg})
+    def handle_api_setup_platform(self, platform: str):
+        """
+        Start platform connect on the poster backend when configured;
+        otherwise fall back to local uploader.py setup on this machine.
+        """
+        platform = (platform or "").strip().lower()
+        if platform not in ("youtube", "instagram", "tiktok"):
+            self.send_json({"success": False, "error": f"Unsupported platform: {platform}"}, 400)
+            return
 
-    def handle_api_setup_instagram(self):
-        cmd = [sys.executable, "-u", "uploader.py", "--setup-instagram"]
+        try:
+            from api_client import connect_platform, is_api_configured
+            if is_api_configured():
+                result = connect_platform(platform)
+                self.send_json(result)
+                return
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 502)
+            return
+
+        flag = {
+            "youtube": "--setup-youtube",
+            "instagram": "--setup-instagram",
+            "tiktok": "--setup-tiktok",
+        }[platform]
+        cmd = [sys.executable, "-u", "uploader.py", flag]
         ok, msg = JOB_MANAGER.run_command(cmd)
-        self.send_json({"success": ok, "message": msg})
+        self.send_json({
+            "success": ok,
+            "started": ok,
+            "platform": platform,
+            "message": msg if ok else msg,
+            "host": "local",
+        })
+
+    def handle_api_disconnect_platform(self, platform: str):
+        platform = (platform or "").strip().lower()
+        if platform not in ("youtube", "instagram", "tiktok"):
+            self.send_json({"success": False, "error": f"Unsupported platform: {platform}"}, 400)
+            return
+        try:
+            from api_client import disconnect_platform, is_api_configured
+            if not is_api_configured():
+                self.send_json({
+                    "success": False,
+                    "error": "CLIP_API_BASE_URL not set — disconnect only works against the poster backend.",
+                }, 400)
+                return
+            self.send_json(disconnect_platform(platform))
+        except Exception as e:
+            self.send_json({"success": False, "error": str(e)}, 502)
 
     def serve_video(self, requested_path: str):
         # Decode path and normalize
@@ -852,6 +1572,7 @@ def run_server(port: int = 5000, open_browser: bool = True):
     print("\n" + "=" * 60)
     print(">> DJ Set Clipper & Short Studio UI")
     print(f">> Dashboard running at: {url}")
+    print(f">> Clip queue manager:   {url}/clips")
     print(">> Press Ctrl+C in this terminal to stop.")
     print("=" * 60 + "\n")
 

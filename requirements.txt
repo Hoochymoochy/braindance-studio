@@ -6,3 +6,4 @@ instagrapi
 playwright
 python-dotenv
 supabase
+requests

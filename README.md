@@ -55,7 +55,7 @@ This opens the dark-themed visual studio in your browser at `http://localhost:50
 Download the video once and export all 3 formats simultaneously:
 1. `clip_fullscreen.mp4`: Edge-to-edge 9:16 vertical crop.
 2. `clip_blur.mp4`: Centered original wide frame with blurred background bars.
-3. `previews/clip_compare.mp4`: Synchronized side-by-side reference video comparing both layouts in one frame (isolated in `previews/`).
+3. `workspace/previews/clip_compare.mp4`: Synchronized side-by-side reference video comparing both layouts in one frame (isolated in `workspace/previews/`).
 
 ```powershell
 python main.py `
@@ -70,9 +70,11 @@ python main.py `
 ```
 
 > **Smart Folder Organization & Auto-Cleanup**:
-> - **`previews/`**: Reference comparison videos (`_compare.mp4`) are automatically saved here for quick visual checking and are **strictly blocked from social media upload**.
-> - **`posted/`**: When you post a video to social media, it is automatically moved to the `posted/` archive folder.
-> - **Automatic Layout Pruning**: When posting from `--both`, specify `--choose fullscreen` (default) or `--choose blur`. The selected layout is posted and archived into `posted/`, while the unused alternative layout is automatically deleted so your workspace stays clean!
+> - **`workspace/renders/`**: Finished vertical shorts waiting to preview / queue (fullscreen, blur, etc.).
+> - **`workspace/previews/`**: Reference comparison videos (`_compare.mp4`) are automatically saved here for quick visual checking and are **strictly blocked from social media upload**.
+> - **`workspace/posted/`**: When you post a video to social media, it is automatically moved to the `workspace/posted/` archive folder.
+> - **`workspace/segments/`**: Raw YouTube time-range cuts from Step 1 (before vertical short rendering).
+> - **Automatic Layout Pruning**: When posting from `--both`, specify `--choose fullscreen` (default) or `--choose blur`. The selected layout is posted and archived into `workspace/posted/`, while the unused alternative layout is automatically deleted so your workspace stays clean!
 
 ### 2. Standalone Side-by-Side Comparison (`--compare`)
 To generate only the comparison video:
