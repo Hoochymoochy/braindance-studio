@@ -187,7 +187,8 @@
                 </button>
               </div>
               <div class="relative">
-                <input type="text" id="input-url" placeholder="https://www.youtube.com/watch?v=... or local MP4" 
+                <input type="text" id="input-url" name="youtube-source-url" autocomplete="off"
+                       placeholder="https://www.youtube.com/watch?v=... or local MP4" 
                        onblur="checkUrlDuplicate()"
                        oninput="allowDuplicateUrl = false; lastCheckedUrl = '';"
                        class="w-full bg-surface-850 border border-surface-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 transition">
@@ -604,7 +605,7 @@
                   <button type="button" onclick="insertTag('#edm')" class="hover:underline">#edm</button>
                 </div>
               </div>
-              <textarea id="post-caption" rows="2" placeholder="Edit or clear this caption for a specific post..."
+              <textarea id="post-caption" name="post-caption" autocomplete="off" rows="2" placeholder="Edit or clear this caption for a specific post..."
                         class="w-full bg-surface-850 border border-surface-800 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-purple-500 transition">If you want to watch more DJ sets like this. Link in Bio.</textarea>
             </div>
 
@@ -855,6 +856,10 @@
         alert("Please enter a YouTube video URL or select a local file!");
         return;
       }
+      if (!isValidClipSource(url)) {
+        alert("Paste a YouTube URL (or local MP4 path) in this field.\n\nThe \"Link in Bio\" text is the post caption — it gets filled in later on the Post step.");
+        return;
+      }
       if (!start || !end) {
         alert("Please specify start and end drop timestamps!");
         return;
@@ -900,15 +905,20 @@
             btn.classList.remove('opacity-75');
             btnText.textContent = "Proceed to Design & Edit ➔";
 
-            if (data.segment_path) {
-              fetchedSegmentPath = data.segment_path;
-            } else if (jobData.output_videos && jobData.output_videos.length > 0) {
-              fetchedSegmentPath = jobData.output_videos[0];
+            if (!jobData.output_videos || jobData.output_videos.length === 0) {
+              setJobBadge("FAILED");
+              alert("Clip extraction finished but no video file was created. Check the logs.");
+              return;
             }
+            fetchedSegmentPath = jobData.output_videos[0];
             logToTerminal(`[Auto-Fetch] Segment extracted successfully: ${fetchedSegmentPath}`);
-
-            // Automatically open Part 2 with video loaded!
             goToStep(2);
+          },
+          onError: () => {
+            btn.disabled = false;
+            btn.classList.remove('opacity-75');
+            btnText.textContent = "Proceed to Design & Edit ➔";
+            alert("Could not extract the clip segment. Check that the URL field has a YouTube link, not the caption.");
           }
         });
       } catch (err) {
@@ -1124,6 +1134,11 @@
         goToStep(1);
         return;
       }
+      if (!isValidClipSource(url) && !fetchedSegmentPath) {
+        alert("Paste a YouTube URL (or local MP4 path) in the source field on Step 1.\n\nThe \"Link in Bio\" text is the post caption, not the video URL.");
+        goToStep(1);
+        return;
+      }
 
       const btn = document.getElementById('btn-proceed-post');
       const btnText = document.getElementById('btn-proceed-post-text');
@@ -1172,7 +1187,15 @@
               currentVideoPath = data.output_videos[0];
               setupVideoSwitcher(data.output_videos);
               goToStep(3);
+            } else {
+              alert("Render finished but no video file was created. Check the logs.");
             }
+          },
+          onError: () => {
+            btn.disabled = false;
+            btn.classList.remove('opacity-75');
+            btnText.textContent = "Proceed to Review & Post ➔";
+            alert("Rendering failed. Check the logs for details.");
           }
         });
       } catch (err) {
@@ -1401,7 +1424,7 @@
           } else if (data.status === "failed") {
             clearInterval(pollTimer);
             setJobBadge("FAILED");
-            if (options.onComplete) options.onComplete(data);
+            if (options.onError) options.onError(data);
             refreshStatus();
           }
         } catch (err) {
@@ -1469,6 +1492,15 @@
     // =========================================================================
     function isYouTubeUrl(url) {
       return /youtube\.com|youtu\.be/i.test(url || '');
+    }
+
+    function isValidClipSource(url) {
+      const text = (url || '').trim();
+      if (!text) return false;
+      if (isYouTubeUrl(text)) return true;
+      if (/^[A-Za-z0-9_-]{11}$/.test(text)) return true;
+      if (/\.(mp4|mkv|webm|mov)$/i.test(text)) return true;
+      return false;
     }
 
     async function checkUrlDuplicate(opts = {}) {

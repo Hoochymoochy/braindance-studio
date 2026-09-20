@@ -1251,7 +1251,7 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         })
 
     def handle_api_clip(self, payload: dict):
-        from db import normalize_clip_timestamp
+        from db import is_valid_clip_source, normalize_clip_timestamp
 
         url = payload.get("url", "").strip()
         start = payload.get("start", "").strip()
@@ -1284,6 +1284,18 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
 
         if not url or not start or not end:
             self.send_json({"success": False, "error": "Missing required fields (url, start, or end)."}, 400)
+            return
+
+        segment_path_early = str(payload.get("segment_path") or "").strip()
+        if not is_valid_clip_source(url) and not os.path.isfile(segment_path_early):
+            self.send_json({
+                "success": False,
+                "error": (
+                    "That source is not a YouTube URL or local MP4 file.\n"
+                    "Paste the video link in the URL field. The caption "
+                    "belongs on the Post step, not here."
+                ),
+            }, 400)
             return
 
         if schedule_mode == "later" and not scheduled_at:
@@ -1473,7 +1485,7 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_json({"success": ok, "message": msg})
 
     def handle_api_fetch_segment(self, payload: dict):
-        from db import normalize_clip_timestamp
+        from db import is_valid_clip_source, normalize_clip_timestamp
 
         url = payload.get("url", "").strip()
         start = payload.get("start", "").strip()
@@ -1484,6 +1496,18 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
 
         if not url or not start or not end:
             self.send_json({"success": False, "error": "Missing required fields (url, start, or end)."}, 400)
+            return
+
+        if not is_valid_clip_source(url):
+            self.send_json({
+                "success": False,
+                "error": (
+                    "That source is not a YouTube URL or local MP4 file.\n"
+                    "Paste the YouTube link in the URL field. "
+                    "\"If you want to watch more DJ sets like this. Link in Bio.\" "
+                    "is the post caption, not the video source."
+                ),
+            }, 400)
             return
 
         _ensure_workspace_dirs()

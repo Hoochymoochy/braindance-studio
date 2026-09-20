@@ -107,6 +107,18 @@ def normalize_youtube_url(url: str | None) -> str:
     return text
 
 
+def is_valid_clip_source(url: str | None) -> bool:
+    """True for a YouTube URL/id or an existing local media file."""
+    text = (url or "").strip()
+    if not text:
+        return False
+    if extract_youtube_video_id(text):
+        return True
+    if is_local_media_path(text):
+        return os.path.isfile(text) or os.path.isfile(text.replace("/", os.sep))
+    return False
+
+
 def parse_timestamp_seconds(value: Any) -> float | None:
     """Parse HH:MM:SS, MM:SS, seconds, or 1h2m3s into total seconds."""
     if value is None:
