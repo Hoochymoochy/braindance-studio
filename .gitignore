@@ -12,6 +12,7 @@ tiktok_session/
 __pycache__/
 *.pyc
 *.pyo
+venv/
 
 # Scratch & Logs
 *.log
