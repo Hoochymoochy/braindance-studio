@@ -371,6 +371,12 @@ def download_clip(url: str, start: str, end: str, workdir: str, max_res: str = "
         "--no-playlist",
     ]
 
+    # YouTube blocks datacenter IPs ("Sign in to confirm you're not a bot").
+    # When a cookies.txt from a logged-in browser is available, use it.
+    cookies_file = os.environ.get("YT_COOKIES_FILE", "").strip()
+    if cookies_file and os.path.isfile(cookies_file):
+        cmd.extend(["--cookies", cookies_file])
+
     # Use node or deno if installed to solve YouTube JavaScript challenges and suppress runtime warnings
     if shutil.which("deno"):
         cmd.extend(["--js-runtimes", "deno", "--remote-components", "ejs:github"])
