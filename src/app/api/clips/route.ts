@@ -1,0 +1,177 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getServiceSupabase } from '@/lib/supabase';
+import { deriveLifecycle, extractYoutubeId, getPosterApiBaseUrl } from '@/lib/config';
+import { Clip, Channel, Platform } from '@/types';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET() {
+  const supabase = getServiceSupabase();
+  if (!supabase) {
+    return NextResponse.json(
+      { success: false, error: 'Supabase is not configured' },
+      { status: 503 }
+    );
+  }
+
+  try {
+    const { data: rawClips, error } = await supabase
+      .from('clips')
+      .select('*, channels(*)')
+      .order('created_at', { ascending: false })
+      .limit(300);
+
+    if (error) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    }
+
+    const posterUrl = getPosterApiBaseUrl();
+
+    const counts = {
+      total: 0,
+      queued: 0,
+      scheduled: 0,
+      publishing: 0,
+      posted: 0,
+      failed: 0,
+    };
+
+    const clips: Clip[] = (rawClips || []).map((row: Record<string, unknown>) => {
+      const channels = (row.channels as Channel[]) || [];
+      const clipPartial: Partial<Clip> = {
+        id: String(row.id),
+        youtube_url: String(row.youtube_url || ''),
+        youtube_video_id: (row.youtube_video_id as string) || null,
+        title: (row.title as string) || null,
+        start_time: (row.start_time as string) || null,
+        end_time: (row.end_time as string) || null,
+        storage_url: (row.storage_url as string) || null,
+        posted: Boolean(row.posted),
+        scheduled_at: (row.scheduled_at as string) || null,
+        caption: (row.caption as string) || null,
+        tags: (row.tags as string[]) || null,
+        platforms: (row.platforms as string[]) || null,
+        created_at: String(row.created_at || ''),
+        updated_at: String(row.updated_at || ''),
+        channels,
+      };
+
+      const lifecycle = deriveLifecycle(clipPartial);
+      counts.total += 1;
+      counts[lifecycle] = (counts[lifecycle] || 0) + 1;
+
+      let video_url = null;
+      if (row.storage_url && posterUrl) {
+        const storageStr = String(row.storage_url);
+        video_url = storageStr.startsWith('http')
+          ? storageStr
+          : `${posterUrl}/${storageStr.replace(/^\/+/, '')}`;
+      }
+
+      return {
+        ...clipPartial,
+        lifecycle,
+        video_url,
+      } as Clip;
+    });
+
+    return NextResponse.json({
+      success: true,
+      clips,
+      counts,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ success: false, error: msg }, { status: 500 });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  const supabase = getServiceSupabase();
+  if (!supabase) {
+    return NextResponse.json(
+      { success: false, error: 'Supabase is not configured' },
+      { status: 503 }
+    );
+  }
+
+  try {
+    const body = await req.json();
+    const {
+      url,
+      start,
+      end,
+      title,
+      caption,
+      tags,
+      platforms = ['youtube', 'instagram', 'tiktok'],
+      scheduled_at,
+    } = body;
+
+    if (!url || !start || !end) {
+      return NextResponse.json(
+        { success: false, error: 'Missing required fields (url, start, end).' },
+        { status: 400 }
+      );
+    }
+
+    const videoId = extractYoutubeId(url);
+
+    // 1. Insert clip row
+    const { data: clip, error: clipError } = await supabase
+      .from('clips')
+      .insert({
+        youtube_url: url,
+        youtube_video_id: videoId,
+        title: title || null,
+        start_time: start,
+        end_time: end,
+        caption: caption || null,
+        tags: Array.isArray(tags) ? tags : null,
+        platforms: Array.isArray(platforms) ? platforms : null,
+        scheduled_at: scheduled_at || null,
+        posted: false,
+      })
+      .select()
+      .single();
+
+    if (clipError) {
+      return NextResponse.json({ success: false, error: clipError.message }, { status: 500 });
+    }
+
+    // 2. Insert channel rows
+    const channelRows = (platforms as Platform[]).map((p) => ({
+      clip_id: clip.id,
+      platform: p,
+      status: 'pending',
+    }));
+
+    if (channelRows.length > 0) {
+      await supabase.from('channels').insert(channelRows);
+    }
+
+    // Also optionally trigger poster backend if CLIP_API_BASE_URL is configured
+    const posterUrl = getPosterApiBaseUrl();
+    if (posterUrl) {
+      try {
+        await fetch(`${posterUrl}/api/update-queue`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clip_id: clip.id }),
+        }).catch(() => {});
+      } catch {
+        // non-blocking
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      clip,
+      message: 'Clip queued successfully!',
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ success: false, error: msg }, { status: 500 });
+  }
+}
+
