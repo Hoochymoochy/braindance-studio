@@ -98,7 +98,6 @@
         <div class="flex items-center gap-1 ml-2 pl-4 border-l border-surface-800">
           <a href="/" class="px-2.5 py-1 rounded-lg bg-purple-600/20 text-purple-200 border border-purple-500/30 text-[11px] font-semibold">Studio</a>
           <a href="/clips" class="px-2.5 py-1 rounded-lg text-gray-400 hover:text-white hover:bg-surface-800 text-[11px] font-medium transition">Queue</a>
-          <a href="/review" class="px-2.5 py-1 rounded-lg text-gray-400 hover:text-white hover:bg-surface-800 text-[11px] font-medium transition">Review</a>
         </div>
       </div>
 
@@ -229,74 +228,6 @@
               </div>
             </div>
 
-            <!-- Comment Entry Finder -->
-            <div class="border border-surface-800 rounded-xl overflow-hidden">
-              <label class="flex items-center justify-between gap-3 px-3.5 py-3 bg-surface-850/80 cursor-pointer select-none">
-                <div class="min-w-0">
-                  <div class="text-xs font-semibold text-gray-200">Find clips from liked comments</div>
-                  <p class="text-[10px] text-gray-500 mt-0.5 leading-relaxed">
-                    Scrape comments for timestamps, rank by likes, preview in the embed (30s windows).
-                  </p>
-                </div>
-                <input type="checkbox" id="toggle-comment-entries" class="sr-only peer" onchange="onCommentEntriesToggle(this.checked)">
-                <span class="relative shrink-0 w-9 h-5 rounded-full bg-surface-800 border border-surface-750 peer-checked:bg-purple-600 peer-checked:border-purple-500 transition after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-3.5 after:h-3.5 after:rounded-full after:bg-gray-400 peer-checked:after:translate-x-4 peer-checked:after:bg-white after:transition"></span>
-              </label>
-
-              <div id="comment-entries-panel" class="hidden border-t border-surface-800 p-3.5 space-y-3 bg-surface-900/60">
-                <div class="flex flex-wrap items-center gap-2">
-                  <button type="button" id="btn-find-comment-entries" onclick="findCommentEntries()"
-                          class="px-3 py-1.5 rounded-lg bg-purple-600/90 hover:bg-purple-500 text-white text-[11px] font-semibold transition disabled:opacity-60">
-                    Scan comments
-                  </button>
-                  <button type="button" id="btn-process-selected-entries" onclick="processSelectedEntries()"
-                          class="hidden px-3 py-1.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-[11px] font-semibold transition disabled:opacity-60">
-                    Process selected (0)
-                  </button>
-                  <label class="flex items-center gap-1.5 text-[10px] text-gray-400 ml-auto">
-                    <input type="checkbox" id="toggle-rewrite-caption" checked
-                           class="rounded border-surface-700 bg-surface-850 text-purple-500 focus:ring-purple-500">
-                    Fun AI caption
-                  </label>
-                </div>
-
-                <div id="comment-entries-status" class="hidden text-[11px] text-gray-400"></div>
-
-                <!-- Numbered candidate list (multi-select) -->
-                <div id="comment-entry-list-wrap" class="hidden space-y-1.5">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[10px] font-semibold uppercase tracking-wider text-gray-500">Entry points</span>
-                    <span id="comment-entry-list-count" class="text-[10px] text-gray-500"></span>
-                  </div>
-                  <p class="text-[10px] text-gray-500">Check 2–3 you like, preview in the embed, then Process selected.</p>
-                  <ol id="comment-entry-list" class="space-y-1.5 max-h-72 overflow-y-auto pr-0.5"></ol>
-                </div>
-
-                <div id="comment-entry-card" class="hidden rounded-xl border border-purple-500/25 bg-purple-500/5 p-3 space-y-2">
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="text-[11px] font-semibold text-purple-200">
-                      Selected #<span id="comment-entry-rank">1</span>
-                      <span class="text-gray-500 font-normal">of</span>
-                      <span id="comment-entry-total">1</span>
-                    </div>
-                    <div class="flex items-center gap-1">
-                      <button type="button" onclick="cycleCommentEntry(-1)"
-                              class="px-2 py-1 rounded-lg bg-surface-850 border border-surface-800 text-gray-300 hover:text-white text-[11px] transition" title="Previous">←</button>
-                      <button type="button" onclick="cycleCommentEntry(1)"
-                              class="px-2 py-1 rounded-lg bg-surface-850 border border-surface-800 text-gray-300 hover:text-white text-[11px] transition" title="Next">→</button>
-                    </div>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-2 text-[11px]">
-                    <span id="comment-entry-window" class="font-mono text-purple-200">00:00:00 → 00:00:30</span>
-                    <span id="comment-entry-likes" class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-semibold">0 likes</span>
-                    <span id="comment-entry-duration" class="text-gray-500">30s</span>
-                  </div>
-                  <p id="comment-entry-text" class="text-xs text-gray-300 leading-relaxed"></p>
-                  <p id="comment-entry-author" class="text-[10px] text-gray-500"></p>
-                  <p id="comment-entry-caption-note" class="hidden text-[10px] text-emerald-400/90"></p>
-                </div>
-              </div>
-            </div>
-
             <!-- Max Quality -->
             <div class="pt-1">
               <label class="block text-xs font-medium text-gray-400 mb-1">Max Download Resolution</label>
@@ -335,7 +266,7 @@
               <div id="yt-preview-placeholder" class="absolute inset-0 flex flex-col items-center justify-center text-center px-6 gap-2">
                 <span class="text-3xl opacity-40">▶</span>
                 <p class="text-xs text-gray-500 leading-relaxed max-w-md">
-                  Paste a YouTube URL, scan comments, then pick a numbered entry — the embed jumps there so you can review before extracting.
+                  Paste a YouTube URL and set start/end — the embed previews that window before you extract.
                 </p>
               </div>
               <iframe id="yt-preview-frame" class="hidden absolute inset-0 w-full h-full" title="YouTube clip preview"
@@ -349,7 +280,7 @@
             </div>
 
             <p class="text-[10px] text-gray-500 leading-relaxed">
-              Nothing is saved until you click <span class="text-purple-300">Proceed to Design &amp; Edit</span>. Use the numbered list or ← → to compare.
+              Nothing is saved until you click <span class="text-purple-300">Proceed to Design &amp; Edit</span>.
             </p>
           </div>
         </div>
@@ -533,9 +464,8 @@
           <div class="pt-2">
             <button id="btn-proceed-post" onclick="proceedToPosting()" type="button" 
                     class="w-full bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-semibold py-4 px-6 rounded-xl shadow-lg shadow-purple-600/30 transition transform active:scale-[0.99] flex items-center justify-center space-x-2 text-xs">
-              <span id="btn-proceed-post-text">Proceed to Review &amp; Post ➔</span>
+              <span id="btn-proceed-post-text">Proceed to Preview &amp; Post ➔</span>
             </button>
-            <p id="batch-render-hint" class="hidden mt-2 text-[10px] text-center text-gray-500"></p>
           </div>
 
         </div>
@@ -662,13 +592,6 @@
                 </span>
                 <span id="hint-post-tt" class="text-[10px] text-gray-500 pl-6">Checking…</span>
               </label>
-            </div>
-
-            <!-- Batch clip navigator (multi-select renders) -->
-            <div id="batch-result-nav" class="hidden flex items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3 py-2">
-              <button type="button" onclick="cycleBatchResult(-1)" class="px-2 py-1 rounded-lg bg-surface-850 border border-surface-800 text-[11px] text-gray-300 hover:text-white">←</button>
-              <span id="batch-result-label" class="text-[11px] text-emerald-300 font-medium">Batch clip 1 of 1</span>
-              <button type="button" onclick="cycleBatchResult(1)" class="px-2 py-1 rounded-lg bg-surface-850 border border-surface-800 text-[11px] text-gray-300 hover:text-white">→</button>
             </div>
 
             <!-- Caption / Hashtag Generator -->
@@ -834,15 +757,6 @@
     let knownDuplicateClips = [];
     let isTerminalExpanded = false;
     let allVideoData = { active_videos: [], posted_videos: [], preview_videos: [] };
-    let commentEntries = [];
-    let commentEntryIndex = 0;
-    let selectedEntryIndexes = new Set();
-    let scannedVideoTitle = '';
-    let batchClipJobs = []; // [{start,end,caption,comment,segmentPath?}]
-    let batchRenderResults = []; // [{video, caption, start, end}]
-    let batchResultIndex = 0;
-    const COMMENT_ENTRY_DURATION_SEC = 30;
-    const MAX_BATCH_SELECT = 5;
     const DEFAULT_POST_CAPTION = 'If you want to watch more DJ sets like this. Link in Bio.';
 
     // =========================================================================
@@ -924,7 +838,6 @@
       // Sync Step 2 preview when entering
       if (currentStep === 2) {
         syncStep2Mockup();
-        updateBatchRenderHint();
       }
       // Sync Step 3 player when entering
       if (currentStep === 3) {
@@ -1034,13 +947,7 @@
       clipSourceMeta = { youtubeUrl: '', title: '', start: '', end: '' };
       document.getElementById('post-caption').value = DEFAULT_POST_CAPTION;
       document.getElementById('queue-result-banner').classList.add('hidden');
-      clearCommentEntries();
       resetYoutubePreview();
-      const toggle = document.getElementById('toggle-comment-entries');
-      if (toggle) {
-        toggle.checked = false;
-        onCommentEntriesToggle(false);
-      }
       updateDurationPill();
       goToStep(1);
     }
@@ -1076,52 +983,13 @@
       } else {
         badge.className = "text-xs font-semibold text-purple-300";
       }
+      if (typeof previewFromInputs === 'function') previewFromInputs();
     }
 
     function addSecondsToEnd(secs) {
       const st = parseTimestamp(document.getElementById('input-start').value);
       document.getElementById('input-end').value = formatTimestamp(st + secs);
       updateDurationPill();
-    }
-
-    function onCommentEntriesToggle(enabled) {
-      const panel = document.getElementById('comment-entries-panel');
-      if (!panel) return;
-      panel.classList.toggle('hidden', !enabled);
-      if (!enabled) {
-        setCommentEntriesStatus('');
-        resetYoutubePreview();
-      } else {
-        maybeLoadYoutubeEmbed();
-      }
-    }
-
-    function clearCommentEntries() {
-      commentEntries = [];
-      commentEntryIndex = 0;
-      const card = document.getElementById('comment-entry-card');
-      if (card) card.classList.add('hidden');
-      setCommentEntriesStatus('');
-      const note = document.getElementById('comment-entry-caption-note');
-      if (note) {
-        note.classList.add('hidden');
-        note.textContent = '';
-      }
-      const chips = document.getElementById('comment-entry-chips');
-      if (chips) {
-        chips.classList.add('hidden');
-        chips.innerHTML = '';
-      }
-      const listWrap = document.getElementById('comment-entry-list-wrap');
-      if (listWrap) listWrap.classList.add('hidden');
-      const list = document.getElementById('comment-entry-list');
-      if (list) list.innerHTML = '';
-      selectedEntryIndexes = new Set();
-      batchClipJobs = [];
-      updateProcessSelectedButton();
-      updateBatchRenderHint();
-      document.getElementById('btn-replay-entry-preview')?.classList.add('hidden');
-      document.getElementById('yt-preview-meta')?.classList.add('hidden');
     }
 
     function extractYouTubeId(url) {
@@ -1168,9 +1036,7 @@
 
       const start = Math.max(0, Math.floor(Number(startSec) || 0));
       let end = endSec == null ? null : Math.max(start + 1, Math.floor(Number(endSec)));
-      // Keep embed preview snappy — show the entry window, capped at 30s
-      if (end == null) end = start + COMMENT_ENTRY_DURATION_SEC;
-      if (end - start > COMMENT_ENTRY_DURATION_SEC) end = start + COMMENT_ENTRY_DURATION_SEC;
+      if (end == null) end = start + 30;
 
       const params = new URLSearchParams({
         start: String(start),
@@ -1181,509 +1047,31 @@
       });
       if (autoplay) params.set('autoplay', '1');
 
-      const nextSrc = `https://www.youtube.com/embed/${videoId}?${params.toString()}`;
-      // Bust cache lightly when seeking to same start with a new cycle
-      frame.src = nextSrc + `&_=${Date.now()}`;
+      frame.src = `https://www.youtube.com/embed/${videoId}?${params.toString()}&_=${Date.now()}`;
       frame.classList.remove('hidden');
       placeholder?.classList.add('hidden');
-    }
 
-    function entryLikeCount(entry) {
-      if (!entry) return 0;
-      const raw = entry.like_count ?? entry.likes ?? 0;
-      const n = Number(raw);
-      return Number.isFinite(n) && n > 0 ? Math.floor(n) : (Number.isFinite(n) ? Math.floor(n) : 0);
-    }
-
-    function formatLikeCount(n) {
-      const v = Math.max(0, Math.floor(Number(n) || 0));
-      if (v >= 1000000) {
-        const s = (v / 1000000).toFixed(1).replace(/\.0$/, '');
-        return `${s}M`;
-      }
-      if (v >= 1000) {
-        const s = (v / 1000).toFixed(1).replace(/\.0$/, '');
-        return `${s}K`;
-      }
-      return String(v);
-    }
-
-    function escapeHtml(text) {
-      return String(text || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-    }
-
-    function updateEntryPreviewMeta(entry, start, end) {
       const meta = document.getElementById('yt-preview-meta');
       const windowEl = document.getElementById('yt-preview-window');
-      const commentEl = document.getElementById('yt-preview-comment');
-      if (!meta || !entry) return;
-      meta.classList.remove('hidden');
-      const likes = entryLikeCount(entry);
-      if (windowEl) {
-        windowEl.textContent = `Previewing ${start} → ${end} · ${formatLikeCount(likes)} likes`;
+      if (meta && windowEl) {
+        meta.classList.remove('hidden');
+        windowEl.textContent = `Previewing ${formatTimestamp(start)} → ${formatTimestamp(end)}`;
+        const commentEl = document.getElementById('yt-preview-comment');
+        if (commentEl) commentEl.textContent = '';
+        document.getElementById('btn-replay-entry-preview')?.classList.remove('hidden');
       }
-      if (commentEl) {
-        commentEl.textContent = entry.text || '';
-      }
-      document.getElementById('btn-replay-entry-preview')?.classList.remove('hidden');
-    }
-
-    function renderCommentEntryList() {
-      const wrap = document.getElementById('comment-entry-list-wrap');
-      const list = document.getElementById('comment-entry-list');
-      const countEl = document.getElementById('comment-entry-list-count');
-      if (!wrap || !list) return;
-
-      if (!commentEntries.length) {
-        wrap.classList.add('hidden');
-        list.innerHTML = '';
-        if (countEl) countEl.textContent = '';
-        updateProcessSelectedButton();
-        return;
-      }
-
-      wrap.classList.remove('hidden');
-      if (countEl) {
-        countEl.textContent = `${commentEntries.length} found · ${selectedEntryIndexes.size} selected`;
-      }
-
-      list.innerHTML = commentEntries.map((entry, i) => {
-        const active = i === commentEntryIndex;
-        const checked = selectedEntryIndexes.has(i);
-        const ts = entry.entry_timestamp || formatTimestamp(entry.entry_seconds || 0);
-        const likes = entryLikeCount(entry);
-        const likesLabel = entry.likes_label || formatLikeCount(likes);
-        const snippet = (entry.text || '').replace(/\s+/g, ' ').trim();
-        const short = snippet.length > 90 ? snippet.slice(0, 90) + '…' : snippet;
-        return `<li>
-          <div class="flex gap-2 items-stretch rounded-lg border transition ${
-              active
-                ? 'bg-purple-600/25 border-purple-500/50'
-                : checked
-                  ? 'bg-emerald-500/10 border-emerald-500/40'
-                  : 'bg-surface-850 border-surface-800 hover:border-purple-500/40'
-            }">
-            <label class="flex items-center pl-2.5 cursor-pointer" title="Select for batch" onclick="event.stopPropagation()">
-              <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleEntrySelect(${i}, this.checked)"
-                     class="rounded border-surface-700 bg-surface-850 text-emerald-500 focus:ring-emerald-500">
-            </label>
-            <button type="button" onclick="applyCommentEntry(${i})"
-              class="flex-1 text-left px-1 py-2 pr-2.5">
-              <div class="flex items-center gap-2 text-[11px]">
-                <span class="font-bold text-purple-200 w-5 shrink-0">${i + 1}.</span>
-                <span class="font-mono text-purple-100">${escapeHtml(ts)}</span>
-                <span class="ml-auto shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-semibold">${escapeHtml(likesLabel)} likes</span>
-              </div>
-              <p class="mt-1 text-[10px] text-gray-400 leading-snug pl-5">${escapeHtml(short)}</p>
-            </button>
-          </div>
-        </li>`;
-      }).join('');
-      updateProcessSelectedButton();
-    }
-
-    function toggleEntrySelect(index, checked) {
-      if (checked) {
-        if (selectedEntryIndexes.size >= MAX_BATCH_SELECT && !selectedEntryIndexes.has(index)) {
-          setCommentEntriesStatus(`Select up to ${MAX_BATCH_SELECT} clips.`, true);
-          renderCommentEntryList();
-          return;
-        }
-        selectedEntryIndexes.add(index);
-      } else {
-        selectedEntryIndexes.delete(index);
-      }
-      updateProcessSelectedButton();
-      renderCommentEntryList();
-    }
-
-    function updateProcessSelectedButton() {
-      const btn = document.getElementById('btn-process-selected-entries');
-      if (!btn) return;
-      const n = selectedEntryIndexes.size;
-      if (n < 1) {
-        btn.classList.add('hidden');
-        return;
-      }
-      btn.classList.remove('hidden');
-      btn.textContent = n === 1 ? 'Process selected (1)' : `Process selected (${n})`;
-    }
-
-    function updateBatchRenderHint() {
-      const hint = document.getElementById('batch-render-hint');
-      const btnText = document.getElementById('btn-proceed-post-text');
-      const n = batchClipJobs.length;
-      if (hint) {
-        if (n > 1) {
-          hint.classList.remove('hidden');
-          hint.textContent = `Batch mode: will render all ${n} selected clips with this design.`;
-        } else {
-          hint.classList.add('hidden');
-          hint.textContent = '';
-        }
-      }
-      if (btnText && !btnText.innerHTML.includes('animate-spin')) {
-        btnText.textContent = n > 1
-          ? `Render all ${n} selected ➔`
-          : 'Proceed to Review & Post ➔';
-      }
-    }
-
-    function getSetTitleForCaption() {
-      return firstNonEmpty(
-        document.getElementById('input-title')?.value,
-        scannedVideoTitle,
-        clipSourceMeta.title,
-      );
-    }
-
-    function waitForJob() {
-      return new Promise((resolve, reject) => {
-        startPollingJob({
-          onComplete: (data) => resolve(data),
-          onError: (data) => reject(new Error(data?.error || data?.message || 'Job failed')),
-        });
-      });
-    }
-
-    async function fetchSegmentAwait(url, start, end, maxRes) {
-      const res = await fetch('/api/fetch-segment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, start, end, max_res: maxRes }),
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || data.message || 'Segment fetch failed');
-      const job = await waitForJob();
-      if (!job.output_videos || !job.output_videos.length) {
-        throw new Error('Segment job finished with no output file');
-      }
-      return job.output_videos[0];
-    }
-
-    async function renderClipAwait(payload) {
-      const res = await fetch('/api/clip', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || data.message || 'Render failed');
-      const job = await waitForJob();
-      if (!job.output_videos || !job.output_videos.length) {
-        throw new Error('Render finished with no output file');
-      }
-      return job.output_videos[0];
-    }
-
-    async function processSelectedEntries() {
-      const indexes = [...selectedEntryIndexes].sort((a, b) => a - b);
-      if (!indexes.length) {
-        setCommentEntriesStatus('Check at least one entry point first.', true);
-        return;
-      }
-
-      const url = document.getElementById('input-url').value.trim();
-      if (!url || !isYouTubeUrl(url)) {
-        setCommentEntriesStatus('Need a YouTube URL to process.', true);
-        return;
-      }
-
-      const btn = document.getElementById('btn-process-selected-entries');
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = 'Preparing…';
-      }
-
-      const setTitle = getSetTitleForCaption();
-      if (setTitle && !document.getElementById('input-title').value.trim()) {
-        document.getElementById('input-title').value = setTitle;
-      }
-
-      expandTerminal();
-      logToTerminal(`[Batch] Preparing ${indexes.length} selected clip(s)…`);
-      setCommentEntriesStatus(`Building captions + extracting clip 1 of ${indexes.length}…`);
-
-      try {
-        const jobs = [];
-        for (let i = 0; i < indexes.length; i++) {
-          const entry = commentEntries[indexes[i]];
-          const start = entry.entry_timestamp || formatTimestamp(entry.entry_seconds || 0);
-          const end = entry.end_timestamp
-            || formatTimestamp((entry.entry_seconds || 0) + COMMENT_ENTRY_DURATION_SEC);
-          let caption = entry.text || DEFAULT_POST_CAPTION;
-          if (document.getElementById('toggle-rewrite-caption')?.checked) {
-            caption = await rewriteCaptionForEntry(entry, setTitle);
-          }
-          jobs.push({
-            index: indexes[i],
-            start,
-            end,
-            caption,
-            comment: entry.text || '',
-            likes: entryLikeCount(entry),
-            segmentPath: null,
-          });
-        }
-
-        batchClipJobs = jobs;
-        updateBatchRenderHint();
-
-        // Extract first segment and jump to design
-        const first = jobs[0];
-        document.getElementById('input-start').value = first.start;
-        document.getElementById('input-end').value = first.end;
-        document.getElementById('post-caption').value = first.caption;
-        updateDurationPill();
-        captureClipSourceMeta({ start: first.start, end: first.end, title: setTitle });
-
-        const maxRes = document.getElementById('input-maxres').value;
-        setJobBadge('RUNNING');
-        logToTerminal(`[Batch] Extracting 1/${jobs.length}: ${first.start} → ${first.end}`);
-        first.segmentPath = await fetchSegmentAwait(url, first.start, first.end, maxRes);
-        fetchedSegmentPath = first.segmentPath;
-        logToTerminal(`[Batch] Ready for design. ${jobs.length} clip(s) queued — same layout will apply to all.`);
-        setCommentEntriesStatus(
-          `${jobs.length} selected. Design this one, then hit Render all — captions are already generated.`
-        );
-        goToStep(2);
-      } catch (err) {
-        setCommentEntriesStatus(`Batch prepare failed: ${err.message || err}`, true);
-        logToTerminal(`[Batch] Error: ${err}`);
-        setJobBadge('FAILED');
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          updateProcessSelectedButton();
-        }
-      }
-    }
-
-    async function rewriteCaptionForEntry(entry, setTitle) {
-      const commentText = (entry?.text || '').trim();
-      try {
-        const res = await fetch('/api/rewrite-caption', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            comment: commentText,
-            video_title: setTitle || scannedVideoTitle || '',
-            entry_timestamp: entry.entry_timestamp || '',
-          }),
-        });
-        const data = await res.json();
-        return (data.caption || commentText || DEFAULT_POST_CAPTION).trim();
-      } catch {
-        return commentText || DEFAULT_POST_CAPTION;
-      }
-    }
-
-    function renderCommentEntryChips() {
-      renderCommentEntryList();
     }
 
     function replayEntryPreview() {
-      if (!commentEntries.length) {
-        maybeLoadYoutubeEmbed(0, null, true);
-        return;
-      }
-      const entry = commentEntries[commentEntryIndex];
-      if (!entry) return;
-      const startSec = Number(entry.entry_seconds) || parseTimestamp(entry.entry_timestamp);
-      const endSec = startSec + (Number(entry.duration_sec) || COMMENT_ENTRY_DURATION_SEC);
-      maybeLoadYoutubeEmbed(startSec, endSec, true);
+      const start = parseTimestamp(document.getElementById('input-start')?.value);
+      const end = parseTimestamp(document.getElementById('input-end')?.value);
+      maybeLoadYoutubeEmbed(start, end || start + 30, true);
     }
 
-    function setCommentEntriesStatus(msg, isError = false) {
-      const el = document.getElementById('comment-entries-status');
-      if (!el) return;
-      if (!msg) {
-        el.classList.add('hidden');
-        el.textContent = '';
-        return;
-      }
-      el.classList.remove('hidden');
-      el.className = `text-[11px] ${isError ? 'text-amber-300' : 'text-gray-400'}`;
-      el.textContent = msg;
-    }
-
-    async function findCommentEntries() {
-      const url = document.getElementById('input-url').value.trim();
-      if (!url || !isYouTubeUrl(url)) {
-        setCommentEntriesStatus('Paste a YouTube URL first — local files have no comments.', true);
-        return;
-      }
-
-      const btn = document.getElementById('btn-find-comment-entries');
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = 'Scanning…';
-      }
-      clearCommentEntries();
-      maybeLoadYoutubeEmbed(0, null, false);
-      setCommentEntriesStatus('Fetching top comments and ranking timestamped entry points…');
-      logToTerminal('[Comments] Scanning for most-liked timestamp entry points…');
-
-      try {
-        const res = await fetch('/api/comment-entries', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url,
-            top_n: 5,
-            duration_sec: COMMENT_ENTRY_DURATION_SEC,
-          }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          setCommentEntriesStatus(data.error || 'Could not scrape comments.', true);
-          logToTerminal(`[Comments] Error: ${data.error || 'unknown'}`);
-          return;
-        }
-
-        commentEntries = Array.isArray(data.entries) ? data.entries : [];
-        commentEntryIndex = 0;
-        selectedEntryIndexes = new Set();
-        scannedVideoTitle = (data.video_title || '').trim();
-        if (scannedVideoTitle) {
-          const titleEl = document.getElementById('input-title');
-          if (titleEl && !titleEl.value.trim()) {
-            titleEl.value = scannedVideoTitle;
-            captureClipSourceMeta({ title: scannedVideoTitle });
-            updatePreviewOverlay();
-          }
-        }
-
-        if (!commentEntries.length) {
-          setCommentEntriesStatus(data.message || 'No timestamped comments found.', true);
-          logToTerminal('[Comments] No timestamp entry points found.');
-          return;
-        }
-
-        setCommentEntriesStatus(
-          `Found ${commentEntries.length} entry point${commentEntries.length === 1 ? '' : 's'}. Check a few you like, then Process selected.`
-        );
-        logToTerminal(`[Comments] Ranked ${commentEntries.length} entry points.` + (scannedVideoTitle ? ` Title: ${scannedVideoTitle}` : ''));
-        await applyCommentEntry(0);
-      } catch (err) {
-        setCommentEntriesStatus(`Server error: ${err}`, true);
-        logToTerminal(`[Comments] Server error: ${err}`);
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          btn.textContent = 'Scan comments';
-        }
-      }
-    }
-
-    async function cycleCommentEntry(delta) {
-      if (!commentEntries.length) return;
-      const next = (commentEntryIndex + delta + commentEntries.length) % commentEntries.length;
-      await applyCommentEntry(next);
-    }
-
-    async function applyCommentEntry(index) {
-      if (!commentEntries.length) return;
-      commentEntryIndex = Math.max(0, Math.min(index, commentEntries.length - 1));
-      const entry = commentEntries[commentEntryIndex];
-      if (!entry) return;
-
-      const startSec = Number(entry.entry_seconds);
-      const start = entry.entry_timestamp || formatTimestamp(startSec || 0);
-      const end = entry.end_timestamp || formatTimestamp((startSec || 0) + COMMENT_ENTRY_DURATION_SEC);
-      const endSec = parseTimestamp(end);
-
-      document.getElementById('input-start').value = start;
-      document.getElementById('input-end').value = end;
-      updateDurationPill();
-      captureClipSourceMeta({ start, end });
-
-      document.getElementById('comment-entry-card')?.classList.remove('hidden');
-      document.getElementById('comment-entry-rank').textContent = String(commentEntryIndex + 1);
-      document.getElementById('comment-entry-total').textContent = String(commentEntries.length);
-      const likes = entryLikeCount(entry);
-      const likesLabel = entry.likes_label || formatLikeCount(likes);
-      document.getElementById('comment-entry-likes').textContent = `${likesLabel} likes`;
-      document.getElementById('comment-entry-window').textContent = `${start} → ${end}`;
-      document.getElementById('comment-entry-duration').textContent = `${entry.duration_sec || COMMENT_ENTRY_DURATION_SEC}s`;
-      document.getElementById('comment-entry-text').textContent = entry.text || '';
-      const authorEl = document.getElementById('comment-entry-author');
-      authorEl.textContent = entry.author ? `— ${entry.author}` : '';
-
-      renderCommentEntryList();
-      updateEntryPreviewMeta(entry, start, end);
-      maybeLoadYoutubeEmbed(startSec || parseTimestamp(start), endSec, true);
-
-      logToTerminal(
-        `[Comments] Preview #${commentEntryIndex + 1}/${commentEntries.length}: ${start} (${likesLabel} likes) — embed only`
-      );
-
-      await maybeRewriteCaptionFromComment(entry.text || '');
-    }
-
-    async function maybeRewriteCaptionFromComment(commentText) {
-      const note = document.getElementById('comment-entry-caption-note');
-      const captionEl = document.getElementById('post-caption');
-      if (!captionEl) return;
-      const entry = commentEntries[commentEntryIndex];
-      const text = (commentText || entry?.text || '').trim();
-      if (!text) return;
-
-      const rewriteOn = document.getElementById('toggle-rewrite-caption')?.checked;
-      const setTitle = getSetTitleForCaption();
-      if (!rewriteOn) {
-        captionEl.value = text;
-        if (note) {
-          note.classList.remove('hidden');
-          note.textContent = 'Caption set from comment (AI rewrite off).';
-        }
-        return;
-      }
-
-      if (note) {
-        note.classList.remove('hidden');
-        note.textContent = 'Writing fun caption with set title…';
-      }
-
-      try {
-        const caption = await rewriteCaptionForEntry(
-          entry || { text, entry_timestamp: document.getElementById('input-start')?.value },
-          setTitle,
-        );
-        captionEl.value = caption || DEFAULT_POST_CAPTION;
-        if (note) {
-          note.textContent = setTitle
-            ? `Caption cooked with “${setTitle.slice(0, 48)}${setTitle.length > 48 ? '…' : ''}” — editable on Preview & Post.`
-            : 'Fun caption ready — editable on Preview & Post.';
-        }
-      } catch (err) {
-        captionEl.value = text;
-        if (note) {
-          note.classList.remove('hidden');
-          note.textContent = `Rewrite failed — using raw comment. (${err})`;
-        }
-      }
-    }
-
-    function useSampleVideo() {
-      document.getElementById('input-url').value = "workspace/renders/clip_monolink_-_burning_man_2025.mp4";
-      document.getElementById('input-start').value = "00:00:00";
-      document.getElementById('input-end').value = "00:00:05";
-      document.getElementById('input-title').value = "MONOLINK - BURNING MAN";
-      fetchedSegmentPath = "workspace/renders/clip_monolink_-_burning_man_2025.mp4";
-      captureClipSourceMeta({
-        youtubeUrl: "",
-        title: "MONOLINK - BURNING MAN",
-        start: "00:00:00",
-        end: "00:00:05",
-      });
-      clearCommentEntries();
-      updateDurationPill();
-      logToTerminal("[Info] Pre-filled with local sample video.");
+    function previewFromInputs() {
+      const start = parseTimestamp(document.getElementById('input-start')?.value);
+      const end = parseTimestamp(document.getElementById('input-end')?.value);
+      maybeLoadYoutubeEmbed(start, end || start + 30, false);
     }
 
     // =========================================================================
@@ -1827,69 +1215,21 @@
       btn.disabled = true;
       btn.classList.add('opacity-75');
 
-      const batch = batchClipJobs.length > 1 ? batchClipJobs : null;
-      btnText.innerHTML = batch
-        ? `<span class="inline-block animate-spin mr-1.5">⚡</span> Rendering ${batch.length} shorts…`
-        : `<span class="inline-block animate-spin mr-1.5">⚡</span> Rendering Short (GPU Accelerated)...`;
+      btnText.innerHTML = `<span class="inline-block animate-spin mr-1.5">⚡</span> Rendering Short (GPU Accelerated)...`;
 
       expandTerminal();
       clearTerminal();
       setJobBadge("RUNNING");
 
-      const basePayload = {
-        title, font, font_size: fontSize,
-        title_y: titleY, text_style: activeStyle, color: "none", layout: activeLayout,
-        save_audio: false, max_res: maxRes,
-        queue_post: false,
-        autopost: false,
-        dry_run: true,
-      };
-
       try {
-        if (batch) {
-          batchRenderResults = [];
-          for (let i = 0; i < batch.length; i++) {
-            const job = batch[i];
-            btnText.innerHTML = `<span class="inline-block animate-spin mr-1.5">⚡</span> Clip ${i + 1}/${batch.length}…`;
-            logToTerminal(`[Batch] ${i + 1}/${batch.length}: ${job.start} → ${job.end}`);
-
-            if (!job.segmentPath) {
-              job.segmentPath = await fetchSegmentAwait(url, job.start, job.end, maxRes);
-            }
-
-            const videoPath = await renderClipAwait({
-              ...basePayload,
-              url,
-              start: job.start,
-              end: job.end,
-              segment_path: job.segmentPath,
-              caption: job.caption,
-            });
-
-            batchRenderResults.push({
-              video: videoPath,
-              caption: job.caption,
-              start: job.start,
-              end: job.end,
-            });
-            logToTerminal(`[Batch] Done ${i + 1}/${batch.length}: ${videoPath}`);
-          }
-
-          btn.disabled = false;
-          btn.classList.remove('opacity-75');
-          updateBatchRenderHint();
-          setupVideoSwitcher(batchRenderResults.map((r) => r.video));
-          batchResultIndex = 0;
-          applyBatchResult(0);
-          goToStep(3);
-          setJobBadge('FINISHED');
-          logToTerminal(`[Batch] All ${batchRenderResults.length} clips rendered. Cycle them on Preview & Post.`);
-          return;
-        }
-
         logToTerminal(`[Auto-Render] Rendering ${activeLayout.toUpperCase()} Short: "${title || url}"...`);
         const payload = {
-          ...basePayload,
+          title, font, font_size: fontSize,
+          title_y: titleY, text_style: activeStyle, color: "none", layout: activeLayout,
+          save_audio: false, max_res: maxRes,
+          queue_post: false,
+          autopost: false,
+          dry_run: true,
           url, start, end,
           segment_path: fetchedSegmentPath || null,
           caption: document.getElementById('post-caption')?.value || '',
@@ -1905,7 +1245,6 @@
           logToTerminal(`[Error] Failed to render short: ${rData.error || rData.message}`);
           btn.disabled = false;
           btn.classList.remove('opacity-75');
-          updateBatchRenderHint();
           setJobBadge("FAILED");
           alert(`Rendering failed: ${rData.error || rData.message}`);
           return;
@@ -1915,8 +1254,7 @@
           onComplete: (data) => {
             btn.disabled = false;
             btn.classList.remove('opacity-75');
-            updateBatchRenderHint();
-            if (data.output_videos && data.output_videos.length > 0) {
+              if (data.output_videos && data.output_videos.length > 0) {
               currentVideoPath = data.output_videos[0];
               setupVideoSwitcher(data.output_videos);
               goToStep(3);
@@ -1927,44 +1265,19 @@
           onError: () => {
             btn.disabled = false;
             btn.classList.remove('opacity-75');
-            updateBatchRenderHint();
-            alert("Rendering failed. Check the logs for details.");
+              alert("Rendering failed. Check the logs for details.");
           }
         });
       } catch (err) {
         logToTerminal(`[Error] ${err}`);
         btn.disabled = false;
         btn.classList.remove('opacity-75');
-        updateBatchRenderHint();
         setJobBadge("FAILED");
         alert(`Render error: ${err.message || err}`);
       }
     }
 
-    function applyBatchResult(index) {
-      if (!batchRenderResults.length) return;
-      batchResultIndex = Math.max(0, Math.min(index, batchRenderResults.length - 1));
-      const item = batchRenderResults[batchResultIndex];
-      if (!item) return;
-      document.getElementById('post-caption').value = item.caption || DEFAULT_POST_CAPTION;
-      document.getElementById('input-start').value = item.start || '';
-      document.getElementById('input-end').value = item.end || '';
-      setFinalVideo(item.video);
-      const banner = document.getElementById('batch-result-nav');
-      if (banner) {
-        banner.classList.toggle('hidden', batchRenderResults.length < 2);
-        const label = document.getElementById('batch-result-label');
-        if (label) {
-          label.textContent = `Batch clip ${batchResultIndex + 1} of ${batchRenderResults.length}`;
-        }
-      }
-    }
 
-    function cycleBatchResult(delta) {
-      if (batchRenderResults.length < 2) return;
-      const next = (batchResultIndex + delta + batchRenderResults.length) % batchRenderResults.length;
-      applyBatchResult(next);
-    }
 
     // =========================================================================
     // Part 3: Preview & Remote Posting

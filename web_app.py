@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-web_app.py — Local Web-Based Dashboard for DJ Set Clipping & Social Media Auto-Posting.
+web_app.py — Local web studio for manual clip rendering & queue upload.
 
-Zero additional dependencies required (uses Python standard library).
-Starts a local web server and automatically opens http://localhost:5000 in your browser.
+Clip generation only. Discovery, Ollama captions, Discord alerts, and review
+APIs live on the posting_clips backend (+ the Vercel web/ review UI).
 
 Usage:
     python web_app.py
@@ -39,8 +39,6 @@ RENDERS_DIR = os.path.join(WORKSPACE_DIR, "renders")
 POSTED_DIR = os.path.join(WORKSPACE_DIR, "posted")
 PREVIEWS_DIR = os.path.join(WORKSPACE_DIR, "previews")
 SEGMENTS_DIR = os.path.join(WORKSPACE_DIR, "segments")
-DISCOVERY_PREVIEWS_DIR = os.path.join(WORKSPACE_DIR, "discovery_previews")
-DISCOVERY_SEGMENTS_DIR = os.path.join(WORKSPACE_DIR, "discovery_segments")
 
 
 def _ensure_workspace_dirs() -> None:
@@ -51,8 +49,6 @@ def _ensure_workspace_dirs() -> None:
         POSTED_DIR,
         PREVIEWS_DIR,
         SEGMENTS_DIR,
-        DISCOVERY_PREVIEWS_DIR,
-        DISCOVERY_SEGMENTS_DIR,
     ):
         os.makedirs(path, exist_ok=True)
 
@@ -555,9 +551,6 @@ class JobManager:
 JOB_MANAGER = JobManager()
 
 CLIP_ID_PATH_RE = re.compile(r"^/api/clips/([A-Za-z0-9_-]+)(/.*)?$")
-REVIEW_ID_PATH_RE = re.compile(
-    r"^/api/review/([0-9a-fA-F-]{36})/(approve|decline)$"
-)
 
 
 def parse_clip_api_path(path: str):
@@ -569,14 +562,6 @@ def parse_clip_api_path(path: str):
     if clip_id in ("check-url",):
         return None
     return clip_id, rest
-
-
-def parse_review_action_path(path: str):
-    """Return (candidate_id, action) for /api/review/{id}/approve|decline."""
-    match = REVIEW_ID_PATH_RE.match(path or "")
-    if not match:
-        return None
-    return match.group(1), match.group(2)
 
 def _load_enriched_clip(clip_id: str):
     from db import enrich_clip, get_clip_by_id
@@ -652,8 +637,6 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             self.serve_template("index.html")
         elif path in ("/clips", "/clips.html"):
             self.serve_template("clips.html")
-        elif path in ("/review", "/review.html"):
-            self.serve_template("review.html")
         elif path == "/api/status":
             self.handle_api_status()
         elif path == "/api/connections":
@@ -664,8 +647,6 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             self.handle_api_clip_meta(parsed)
         elif path == "/api/clips":
             self.handle_api_list_clips()
-        elif path == "/api/review/candidates":
-            self.handle_api_review_candidates()
         elif parse_clip_api_path(path):
             clip_id, rest = parse_clip_api_path(path)
             if rest in ("", "/"):
@@ -708,23 +689,10 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json({"success": False, "error": "Unknown API endpoint"}, 404)
             return
 
-        review_route = parse_review_action_path(path)
-        if review_route:
-            candidate_id, action = review_route
-            if action == "approve":
-                self.handle_api_review_approve(candidate_id)
-            else:
-                self.handle_api_review_decline(candidate_id, payload)
-            return
-
         if path == "/api/clip":
             self.handle_api_clip(payload)
         elif path == "/api/fetch-segment":
             self.handle_api_fetch_segment(payload)
-        elif path == "/api/comment-entries":
-            self.handle_api_comment_entries(payload)
-        elif path == "/api/rewrite-caption":
-            self.handle_api_rewrite_caption(payload)
         elif path == "/api/queue-post":
             self.handle_api_queue_post(payload)
         elif path == "/api/cancel":
@@ -809,47 +777,6 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
             end_time=meta.get("end_time"),
         )
         self.send_json({"success": True, "meta": resolved, "raw": meta})
-
-    def handle_api_review_candidates(self):
-        from db import list_discovery_candidates
-
-        try:
-            rows = list_discovery_candidates(status="awaiting_review", limit=50)
-        except Exception as e:
-            self.send_json({"success": False, "error": str(e)}, 500)
-            return
-        self.send_json({"success": True, "candidates": rows, "count": len(rows)})
-
-    def handle_api_review_approve(self, candidate_id: str):
-        from discovery_review import approve_candidate
-
-        try:
-            result = approve_candidate(candidate_id)
-            self.send_json({"success": True, **result})
-        except LookupError as e:
-            self.send_json({"success": False, "error": str(e)}, 404)
-        except ValueError as e:
-            self.send_json({"success": False, "error": str(e)}, 400)
-        except Exception as e:
-            self.send_json({"success": False, "error": str(e)}, 500)
-
-    def handle_api_review_decline(self, candidate_id: str, payload: dict):
-        from discovery_review import decline_candidate
-
-        reason = (payload.get("reason") or "").strip().lower()
-        try:
-            updated = decline_candidate(candidate_id, reason)
-            self.send_json({
-                "success": True,
-                "candidate": updated,
-                "regenerated": reason == "caption_bad",
-            })
-        except LookupError as e:
-            self.send_json({"success": False, "error": str(e)}, 404)
-        except ValueError as e:
-            self.send_json({"success": False, "error": str(e)}, 400)
-        except Exception as e:
-            self.send_json({"success": False, "error": str(e)}, 500)
 
     def handle_api_status(self):
         # 1. Check YouTube
@@ -1566,58 +1493,6 @@ class StudioRequestHandler(http.server.BaseHTTPRequestHandler):
         )
         self.send_json({"success": ok, "message": msg})
 
-    def handle_api_comment_entries(self, payload: dict):
-        """Scrape YouTube comments for most-liked timestamp entry points."""
-        from comment_entries import DEFAULT_ENTRY_DURATION_SEC, DEFAULT_TOP_N, find_comment_entry_points
-        from db import extract_youtube_video_id
-
-        url = (payload.get("url") or "").strip()
-        if not extract_youtube_video_id(url):
-            self.send_json({
-                "success": False,
-                "error": "Paste a YouTube URL first — comment scraping needs a video link.",
-                "entries": [],
-            }, 400)
-            return
-
-        try:
-            top_n = int(payload.get("top_n") or DEFAULT_TOP_N)
-        except (TypeError, ValueError):
-            top_n = DEFAULT_TOP_N
-        try:
-            duration_sec = int(payload.get("duration_sec") or DEFAULT_ENTRY_DURATION_SEC)
-        except (TypeError, ValueError):
-            duration_sec = DEFAULT_ENTRY_DURATION_SEC
-
-        result = find_comment_entry_points(
-            url,
-            top_n=top_n,
-            duration_sec=duration_sec,
-        )
-        status = 200 if result.get("success") else 502
-        self.send_json(result, status)
-
-    def handle_api_rewrite_caption(self, payload: dict):
-        """Rewrite a comment into an engaging post caption via local Ollama."""
-        from ollama_caption import rewrite_caption_with_ollama
-
-        comment = (payload.get("comment") or payload.get("text") or "").strip()
-        video_title = (payload.get("video_title") or payload.get("title") or "").strip()
-        entry_timestamp = (payload.get("entry_timestamp") or payload.get("timestamp") or "").strip()
-        model = (payload.get("model") or "").strip() or None
-        if not comment and not video_title:
-            self.send_json({"success": False, "error": "Missing comment or title.", "caption": ""}, 400)
-            return
-
-        result = rewrite_caption_with_ollama(
-            comment,
-            video_title=video_title,
-            entry_timestamp=entry_timestamp,
-            model=model,
-        )
-        status = 200 if result.get("caption") else 502
-        self.send_json(result, status)
-
     def handle_api_fetch_segment(self, payload: dict):
         from db import is_valid_clip_source, normalize_clip_timestamp
 
@@ -1944,7 +1819,7 @@ class ThreadingTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 def run_server(port: int = 5000, open_browser: bool = True, host: str | None = None):
-    # 0.0.0.0 so phones on the LAN/Tailscale can open /review
+    # Discovery / Ollama / Discord / review live on posting_clips (port 8000 + web/).
     bind_host = (host or os.environ.get("HOST", "0.0.0.0")).strip() or "0.0.0.0"
     server_address = (bind_host, port)
     try:
@@ -1960,7 +1835,7 @@ def run_server(port: int = 5000, open_browser: bool = True, host: str | None = N
     print(">> DJ Set Clipper & Short Studio UI")
     print(f">> Dashboard running at: {url}")
     print(f">> Clip queue manager:   {url}/clips")
-    print(f">> Discovery review:     {url}/review")
+    print(">> Review / discovery:   posting_clips backend + web/ app")
     print(f">> Bound to:             {bind_host}:{port}")
     print(">> Press Ctrl+C in this terminal to stop.")
     print("=" * 60 + "\n")
