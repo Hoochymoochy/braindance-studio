@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import re
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from dotenv import load_dotenv
@@ -706,3 +706,210 @@ def delete_clip(clip_id: str) -> dict[str, Any] | None:
 
     client.table("clips").delete().eq("id", clip_id).execute()
     return existing
+
+
+# ---------------------------------------------------------------------------
+# Discovery review candidates + schedule buffer
+# ---------------------------------------------------------------------------
+
+DISCOVERY_CANDIDATE_STATUSES = (
+    "previewing",
+    "awaiting_review",
+    "approved",
+    "rejected_clip",
+    "rejected_caption",
+    "rendering",
+    "queued",
+    "failed",
+)
+
+DEFAULT_POST_BUFFER_HOURS = float(os.environ.get("POST_BUFFER_HOURS", "2") or "2")
+
+
+def next_scheduled_at(
+    *,
+    buffer_hours: float | None = None,
+    now: datetime | None = None,
+) -> str:
+    """
+    Next open post slot: max(now, latest future/queued scheduled_at) + buffer.
+
+    Used by discovery approve so posts are spaced ~POST_BUFFER_HOURS apart.
+    """
+    hours = DEFAULT_POST_BUFFER_HOURS if buffer_hours is None else float(buffer_hours)
+    hours = max(0.0, hours)
+    buffer = timedelta(hours=hours)
+    anchor = now or datetime.now(timezone.utc)
+    if anchor.tzinfo is None:
+        anchor = anchor.replace(tzinfo=timezone.utc)
+    else:
+        anchor = anchor.astimezone(timezone.utc)
+
+    latest = anchor
+    client = get_supabase()
+    if client is not None:
+        try:
+            # Pull recent clips and compute the furthest schedule / recent post in Python
+            # (avoids fragile PostgREST null-filter chaining across client versions).
+            rows = (
+                client.table("clips")
+                .select("scheduled_at, updated_at, posted")
+                .order("created_at", desc=True)
+                .limit(100)
+                .execute()
+            )
+            for row in rows.data or []:
+                sched = _parse_iso_dt(row.get("scheduled_at"))
+                if sched and sched > latest:
+                    latest = sched
+                if row.get("posted"):
+                    posted_at = _parse_iso_dt(row.get("updated_at"))
+                    if (
+                        posted_at
+                        and (anchor - posted_at) <= buffer * 2
+                        and posted_at > latest - buffer
+                    ):
+                        latest = max(latest, posted_at)
+        except Exception as exc:
+            print(f"  [WARN] next_scheduled_at lookup failed: {exc}")
+
+    slot = max(latest, anchor) + buffer
+    return slot.isoformat()
+
+
+def insert_discovery_candidate(
+    *,
+    youtube_url: str,
+    discovery_run_id: str | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    title: str | None = None,
+    caption: str | None = None,
+    source_comments: list[dict[str, Any]] | None = None,
+    preview_path: str | None = None,
+    preview_url: str | None = None,
+    segment_path: str | None = None,
+    status: str = "previewing",
+) -> dict[str, Any]:
+    """Insert a discovery_candidates row."""
+    client = get_supabase()
+    if client is None:
+        raise RuntimeError("Supabase is not configured.")
+
+    clean_status = (status or "previewing").strip().lower()
+    if clean_status not in DISCOVERY_CANDIDATE_STATUSES:
+        raise ValueError(f"Invalid discovery candidate status: {status!r}")
+
+    row = {
+        "discovery_run_id": discovery_run_id,
+        "youtube_url": normalize_youtube_url(youtube_url),
+        "start_time": normalize_clip_timestamp(start_time),
+        "end_time": normalize_clip_timestamp(end_time),
+        "title": (title or "").strip() or None,
+        "caption": (caption or "").strip() or None,
+        "source_comments": source_comments or [],
+        "preview_path": preview_path,
+        "preview_url": preview_url,
+        "segment_path": segment_path,
+        "status": clean_status,
+    }
+    result = client.table("discovery_candidates").insert(row).execute()
+    if not result.data:
+        raise RuntimeError("Failed to insert discovery_candidates row.")
+    return result.data[0]
+
+
+def update_discovery_candidate(
+    candidate_id: str,
+    **fields: Any,
+) -> dict[str, Any]:
+    """Patch a discovery_candidates row. Pass only fields to change."""
+    client = get_supabase()
+    if client is None:
+        raise RuntimeError("Supabase is not configured.")
+
+    payload: dict[str, Any] = {}
+    allowed = {
+        "caption",
+        "title",
+        "preview_path",
+        "preview_url",
+        "segment_path",
+        "status",
+        "decline_reason",
+        "clip_id",
+        "scheduled_at",
+        "error_message",
+        "source_comments",
+        "start_time",
+        "end_time",
+    }
+    for key, value in fields.items():
+        if key not in allowed:
+            continue
+        if key == "status" and value is not None:
+            clean = str(value).strip().lower()
+            if clean not in DISCOVERY_CANDIDATE_STATUSES:
+                raise ValueError(f"Invalid discovery candidate status: {value!r}")
+            payload["status"] = clean
+        elif key == "scheduled_at":
+            payload["scheduled_at"] = parse_scheduled_at(value) if value is not None else None
+        elif key in ("start_time", "end_time"):
+            payload[key] = normalize_clip_timestamp(value)
+        else:
+            payload[key] = value
+
+    if not payload:
+        existing = get_discovery_candidate(candidate_id)
+        if not existing:
+            raise RuntimeError(f"Discovery candidate {candidate_id} was not found.")
+        return existing
+
+    payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+    result = (
+        client.table("discovery_candidates")
+        .update(payload)
+        .eq("id", candidate_id)
+        .execute()
+    )
+    if not result.data:
+        raise RuntimeError(f"Failed to update discovery candidate {candidate_id}.")
+    return result.data[0]
+
+
+def get_discovery_candidate(candidate_id: str) -> dict[str, Any] | None:
+    client = get_supabase()
+    if client is None:
+        return None
+    result = (
+        client.table("discovery_candidates")
+        .select("*")
+        .eq("id", candidate_id)
+        .limit(1)
+        .execute()
+    )
+    rows = list(result.data or [])
+    return rows[0] if rows else None
+
+
+def list_discovery_candidates(
+    *,
+    status: str | list[str] | None = "awaiting_review",
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    client = get_supabase()
+    if client is None:
+        return []
+
+    query = client.table("discovery_candidates").select("*")
+    if status is not None:
+        if isinstance(status, str):
+            query = query.eq("status", status)
+        else:
+            query = query.in_("status", list(status))
+    result = (
+        query.order("created_at", desc=False)
+        .limit(max(1, min(int(limit), 200)))
+        .execute()
+    )
+    return list(result.data or [])

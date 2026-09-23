@@ -284,9 +284,15 @@ def clean_youtube_url(url: str) -> str:
     return url
 
 
-def detect_best_encoder(force_cpu: bool = False) -> tuple[str, list[str]]:
-    """Detect available GPU hardware encoder and return encoder name and CLI arguments."""
+def detect_best_encoder(force_cpu: bool = False, *, preview: bool = False) -> tuple[str, list[str]]:
+    """Detect available GPU hardware encoder and return encoder name and CLI arguments.
+
+    When ``preview`` is True, use faster / lower-quality settings suitable for
+    discovery review clips (full render still uses the normal quality path).
+    """
     if force_cpu:
+        if preview:
+            return "libx264 (CPU preview)", ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28"]
         return "libx264 (CPU)", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
 
     # 1. Native NVIDIA NVENC (supported on driver 610+)
@@ -296,6 +302,8 @@ def detect_best_encoder(force_cpu: bool = False) -> tuple[str, list[str]]:
             capture_output=True, text=True
         )
         if res.returncode == 0:
+            if preview:
+                return "NVIDIA NVENC preview (h264_nvenc)", ["-c:v", "h264_nvenc", "-preset", "p1", "-cq", "28"]
             return "NVIDIA NVENC (h264_nvenc)", ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20"]
     except Exception:
         pass
@@ -308,6 +316,8 @@ def detect_best_encoder(force_cpu: bool = False) -> tuple[str, list[str]]:
                 capture_output=True, text=True
             )
             if res.returncode == 0:
+                if preview:
+                    return "GPU / MediaFoundation preview (h264_mf)", ["-c:v", "h264_mf", "-b:v", "4M"]
                 return "GPU / MediaFoundation (h264_mf)", ["-c:v", "h264_mf", "-b:v", "8M"]
         except Exception:
             pass
@@ -319,11 +329,15 @@ def detect_best_encoder(force_cpu: bool = False) -> tuple[str, list[str]]:
             capture_output=True, text=True
         )
         if res.returncode == 0:
+            if preview:
+                return "Intel QuickSync preview (h264_qsv)", ["-c:v", "h264_qsv", "-global_quality", "28"]
             return "Intel QuickSync (h264_qsv)", ["-c:v", "h264_qsv", "-global_quality", "20"]
     except Exception:
         pass
 
     # 4. Fallback to CPU libx264
+    if preview:
+        return "CPU preview (libx264)", ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28"]
     return "CPU (libx264)", ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
 
 
@@ -427,11 +441,12 @@ def build_short(
     font_size: int = 52,
     title_y: str = "h*0.25",
     force_cpu: bool = False,
+    preview: bool = False,
 ):
     """Reformat video to full screen vertical (default), blurred bars, or original landscape with GPU acceleration."""
     resolved_font = resolve_font(font)
     font_escaped = escape_ffmpeg_path(resolved_font)
-    encoder_name, encoder_args = detect_best_encoder(force_cpu=force_cpu)
+    encoder_name, encoder_args = detect_best_encoder(force_cpu=force_cpu, preview=preview)
     print(f"Using video encoder: {encoder_name}")
     print(f"Layout mode: {mode} | Text style: {text_style} | Font size: {font_size} | Y-pos: {title_y} | Color: {color_style}")
 
@@ -480,11 +495,13 @@ def build_short(
             output_path,
         ]
     else:
-        # Default: Full-screen vertical 9:16 (zoom/crop to fill entire 1080x1920 canvas, no bars)
+        # Default: Full-screen vertical 9:16 (zoom/crop to fill entire canvas, no bars)
+        # Preview uses 720x1280 for faster discovery review encodes.
+        out_w, out_h = (720, 1280) if preview else (1080, 1920)
         td_str = f",{get_text_filter(font_escaped, title_file_escaped, text_style=text_style, font_size=font_size, y_pos=title_y)}" if title.strip() else ""
         vf = (
-            "scale=1080:1920:force_original_aspect_ratio=increase,"
-            f"crop=1080:1920{color_vf}{td_str}"
+            f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+            f"crop={out_w}:{out_h}{color_vf}{td_str}"
         )
         cmd = [
             "ffmpeg", "-y",
@@ -614,6 +631,11 @@ def main():
         help="Maximum video height to download (default: 1080). 1080p is optimal for vertical shorts and downloads significantly faster.",
     )
     p.add_argument("--cpu", action="store_true", help="Force CPU software encoding (libx264) instead of auto-detecting GPU hardware acceleration.")
+    p.add_argument(
+        "--preview",
+        action="store_true",
+        help="Faster/lower-quality encode for discovery review previews (not for posting).",
+    )
     p.add_argument("--save-audio", action="store_true", help="Also save a standalone audio file (e.g. .mp3) alongside the vertical video short.")
     p.add_argument("--audio-only", action="store_true", help="Only download and export the standalone audio file, skipping video rendering.")
     p.add_argument("--audio-format", default="mp3", choices=["mp3", "wav", "m4a", "flac"], help="Format for standalone audio export (default: mp3).")
@@ -713,7 +735,7 @@ def main():
             build_short(
                 raw_path, args.title, fullscreen_out, resolved_font, "fullscreen", workdir,
                 text_style=args.text_style, color_style=args.color, font_size=args.font_size,
-                title_y=args.title_y, force_cpu=args.cpu
+                title_y=args.title_y, force_cpu=args.cpu, preview=args.preview
             )
 
             print("\n========================================")
@@ -722,7 +744,7 @@ def main():
             build_short(
                 raw_path, args.title, blur_out, resolved_font, "blur", workdir,
                 text_style=args.text_style, color_style=args.color, font_size=args.font_size,
-                title_y=args.title_y, force_cpu=args.cpu
+                title_y=args.title_y, force_cpu=args.cpu, preview=args.preview
             )
 
             print("\n========================================")
@@ -770,7 +792,7 @@ def main():
             build_short(
                 raw_path, args.title, args.output, resolved_font, mode, workdir,
                 text_style=args.text_style, color_style=args.color, font_size=args.font_size,
-                title_y=args.title_y, force_cpu=args.cpu
+                title_y=args.title_y, force_cpu=args.cpu, preview=args.preview
             )
             if args.save_audio:
                 extract_audio(raw_path, audio_output, audio_format=args.audio_format, title=args.title)
