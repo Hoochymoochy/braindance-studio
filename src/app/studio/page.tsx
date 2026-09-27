@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Sparkles,
@@ -10,11 +10,18 @@ import {
   Calendar,
   AlertCircle,
   CheckCircle2,
-  Layers,
   Palette,
   Type,
+  MessageSquare,
+  Flame,
+  Loader2,
+  Wand2,
+  Search,
 } from 'lucide-react';
-import { parseTimeToSeconds } from '@/lib/config';
+import { parseTimeToSeconds, extractYoutubeId, youtubeEmbedUrl, hookOverlayFromCaption } from '@/lib/config';
+import type { StudioCommentMoment } from '@/types';
+
+const DEFAULT_HOOK = 'THIS DROP HITS DIFFERENT';
 
 export default function StudioPage() {
   const router = useRouter();
@@ -23,12 +30,15 @@ export default function StudioPage() {
   const [url, setUrl] = useState('');
   const [start, setStart] = useState('00:00:00');
   const [end, setEnd] = useState('00:00:30');
-  const [title, setTitle] = useState('FRED AGAIN - BOILER ROOM');
+  /** On-video hook overlay (burned into the short) — keep short & punchy */
+  const [title, setTitle] = useState(DEFAULT_HOOK);
   const [font, setFont] = useState('impact');
   const [textStyle, setTextStyle] = useState('stroke');
   const [colorGrade, setColorGrade] = useState('none');
   const [layout, setLayout] = useState('fullscreen');
-  const [caption, setCaption] = useState('Insane energy at this Boiler Room set! 🔥 Tag a friend who needs to see this.');
+  const [caption, setCaption] = useState(
+    'Insane energy at this Boiler Room set! 🔥 Tag a friend who needs to see this.'
+  );
   const [tags, setTags] = useState('DJ,EDM,BoilerRoom,ElectronicMusic');
 
   // Platforms
@@ -46,13 +56,35 @@ export default function StudioPage() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Duration calculation
+  // Comment moments + AI caption
+  const [moments, setMoments] = useState<StudioCommentMoment[]>([]);
+  const [scannedCount, setScannedCount] = useState<number | null>(null);
+  const [scannedVideoTitle, setScannedVideoTitle] = useState<string | null>(null);
+  const [momentsMessage, setMomentsMessage] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [selectedRank, setSelectedRank] = useState<number | null>(null);
+  const [selectedMoment, setSelectedMoment] = useState<StudioCommentMoment | null>(null);
+  const [captionBusy, setCaptionBusy] = useState(false);
+  const [captionHint, setCaptionHint] = useState<string | null>(null);
+
+  // Duration + embed
   const startSec = parseTimeToSeconds(start);
   const endSec = parseTimeToSeconds(end);
-  const duration = startSec !== null && endSec !== null && endSec > startSec ? endSec - startSec : null;
+  const duration =
+    startSec !== null && endSec !== null && endSec > startSec ? endSec - startSec : null;
+  const youtubeId = extractYoutubeId(url);
+  const embedSrc = youtubeEmbedUrl(url, startSec, endSec);
 
-  // Duplicate URL check debounce
+  // Duplicate URL check debounce — clear moments when URL changes
   useEffect(() => {
+    setMoments([]);
+    setScannedCount(null);
+    setScannedVideoTitle(null);
+    setMomentsMessage(null);
+    setSelectedRank(null);
+    setSelectedMoment(null);
+    setCaptionHint(null);
+
     if (!url || url.length < 10) {
       setDuplicateWarning(null);
       return;
@@ -67,7 +99,9 @@ export default function StudioPage() {
         });
         const data = await res.json();
         if (data.exists && data.clips?.length > 0) {
-          setDuplicateWarning(`This YouTube video already has ${data.clips.length} clip(s) queued or posted in your database.`);
+          setDuplicateWarning(
+            `This YouTube video already has ${data.clips.length} clip(s) queued or posted in your database.`
+          );
         } else {
           setDuplicateWarning(null);
         }
@@ -78,6 +112,179 @@ export default function StudioPage() {
 
     return () => clearTimeout(timer);
   }, [url]);
+
+  const applyCaptionResult = useCallback((data: {
+    caption?: string;
+    hook_overlay?: string;
+    fallback?: boolean;
+    error?: string;
+    hook_archetype?: string;
+  }) => {
+    if (data.caption) {
+      setCaption(data.caption);
+    }
+    const hook =
+      (data.hook_overlay || '').trim() ||
+      (data.caption ? hookOverlayFromCaption(data.caption) : '');
+    if (hook) {
+      setTitle(hook);
+    }
+    if (data.fallback) {
+      setCaptionHint(
+        data.error
+          ? `Used fallback caption (${data.error})`
+          : 'Used fallback caption (Ollama unavailable)'
+      );
+    } else {
+      setCaptionHint(
+        data.hook_archetype
+          ? `AI caption + on-video hook ready · ${data.hook_archetype}`
+          : 'AI caption + on-video hook ready'
+      );
+    }
+  }, []);
+
+  const generateCaptionForMoment = useCallback(
+    async (moment: StudioCommentMoment, videoTitle: string) => {
+      setCaptionBusy(true);
+      setCaptionHint(null);
+      setErrorMessage(null);
+      try {
+        const extras = (moment.comments || [])
+          .map((c) => (c.text || '').trim())
+          .filter(Boolean);
+
+        const res = await fetch('/api/studio/caption', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            comment_text: moment.text,
+            video_title: videoTitle,
+            entry_timestamp: moment.entry_timestamp,
+            extra_comments: extras,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || (!data.success && !data.caption)) {
+          throw new Error(data.error || 'Caption generation failed');
+        }
+        applyCaptionResult(data);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorMessage(msg);
+      } finally {
+        setCaptionBusy(false);
+      }
+    },
+    [applyCaptionResult]
+  );
+
+  const handleScanComments = async () => {
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setCaptionHint(null);
+    setMomentsMessage(null);
+
+    if (!url.trim()) {
+      setErrorMessage('Paste a YouTube URL first, then scan comments.');
+      return;
+    }
+
+    setScanning(true);
+    setMoments([]);
+    setSelectedRank(null);
+    setSelectedMoment(null);
+
+    try {
+      const res = await fetch('/api/studio/comments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: url.trim(),
+          mode: 'cluster',
+          top_n: 8,
+          duration_sec: 30,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to scan comments');
+      }
+
+      const entries = (data.entries || []) as StudioCommentMoment[];
+      setMoments(entries);
+      setScannedCount(typeof data.scanned === 'number' ? data.scanned : null);
+      const vt = (data.video_title as string) || null;
+      setScannedVideoTitle(vt);
+      // Keep venue/set title as context only — never stuff it into the on-video hook
+      if (entries.length === 0) {
+        setMomentsMessage(
+          data.message ||
+            'No timestamped reaction comments found. Enter start/end manually or try another set.'
+        );
+      } else {
+        setMomentsMessage(
+          `Found ${entries.length} moment${entries.length === 1 ? '' : 's'} from ${
+            data.scanned ?? '?'
+          } comments — pick one to fill the clip window and auto-caption.`
+        );
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleSelectMoment = async (moment: StudioCommentMoment) => {
+    setSelectedRank(moment.rank);
+    setSelectedMoment(moment);
+    setStart(moment.entry_timestamp || start);
+    setEnd(moment.end_timestamp || end);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    // Temporary short hook from the comment while Ollama runs
+    const tempHook = hookOverlayFromCaption(moment.text);
+    if (tempHook) setTitle(tempHook);
+
+    const videoTitle = scannedVideoTitle || '';
+    await generateCaptionForMoment(moment, videoTitle);
+  };
+
+  const handleRegenCaption = async () => {
+    if (selectedMoment) {
+      await generateCaptionForMoment(selectedMoment, scannedVideoTitle || '');
+      return;
+    }
+
+    // No moment selected — rewrite from current caption / set title context
+    setCaptionBusy(true);
+    setCaptionHint(null);
+    setErrorMessage(null);
+    try {
+      const res = await fetch('/api/studio/caption', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          comment_text: caption.trim(),
+          video_title: scannedVideoTitle || '',
+          entry_timestamp: start,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || (!data.success && !data.caption)) {
+        throw new Error(data.error || 'Caption generation failed');
+      }
+      applyCaptionResult(data);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+    } finally {
+      setCaptionBusy(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,7 +330,10 @@ export default function StudioPage() {
         caption: caption.trim(),
         tags: tagList,
         platforms,
-        scheduled_at: scheduleMode === 'later' && scheduledAt ? new Date(scheduledAt).toISOString() : null,
+        scheduled_at:
+          scheduleMode === 'later' && scheduledAt
+            ? new Date(scheduledAt).toISOString()
+            : null,
       };
 
       const res = await fetch('/api/clips', {
@@ -158,7 +368,8 @@ export default function StudioPage() {
           <span>Manual Clip Studio</span>
         </h1>
         <p className="text-xs text-gray-400 mt-1">
-          Slice any YouTube set into a viral vertical short, configure title text styles, and queue to Supabase.
+          Slice any YouTube set by hand, or pull viral comment timestamps and auto-caption with
+          Ollama — then queue to Supabase.
         </p>
       </div>
 
@@ -192,6 +403,80 @@ export default function StudioPage() {
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={handleScanComments}
+              disabled={scanning || !url.trim()}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-purple-500/35 bg-purple-600/15 py-2.5 text-xs font-semibold text-purple-100 hover:bg-purple-600/25 transition disabled:opacity-50"
+            >
+              {scanning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Search className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {scanning
+                  ? 'Scanning comments on poster host…'
+                  : 'Find clip moments from comments'}
+              </span>
+            </button>
+
+            {(momentsMessage || moments.length > 0) && (
+              <div className="space-y-2">
+                {momentsMessage && (
+                  <p className="text-[11px] text-gray-400 flex items-start gap-1.5">
+                    <MessageSquare className="h-3.5 w-3.5 mt-0.5 shrink-0 text-purple-400" />
+                    <span>{momentsMessage}</span>
+                  </p>
+                )}
+
+                {moments.length > 0 && (
+                  <div className="max-h-56 overflow-y-auto space-y-1.5 pr-0.5">
+                    {moments.map((m) => {
+                      const active = selectedRank === m.rank;
+                      return (
+                        <button
+                          key={m.rank}
+                          type="button"
+                          onClick={() => handleSelectMoment(m)}
+                          disabled={captionBusy}
+                          className={`w-full text-left rounded-xl border p-2.5 transition ${
+                            active
+                              ? 'border-purple-500/50 bg-purple-600/20'
+                              : 'border-[#252538] bg-[#181824] hover:border-purple-500/30 hover:bg-[#1e1e2d]'
+                          } disabled:opacity-60`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[10px] text-gray-500 mb-1">
+                            <span className="font-mono text-purple-300">
+                              {m.entry_timestamp} → {m.end_timestamp}
+                              {m.duration_sec ? ` · ${m.duration_sec}s` : ''}
+                            </span>
+                            <span className="flex items-center gap-2">
+                              {m.cluster_size && m.cluster_size > 1 && (
+                                <span className="text-gray-400">
+                                  {m.cluster_size} comments
+                                </span>
+                              )}
+                              <span className="flex items-center gap-0.5 text-amber-400 font-medium">
+                                <Flame className="h-2.5 w-2.5" />
+                                {m.likes_label || m.like_count || m.likes || 0}
+                              </span>
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-gray-200 line-clamp-2 leading-relaxed">
+                            &ldquo;{m.text}&rdquo;
+                          </p>
+                          {m.author && (
+                            <p className="mt-1 text-[10px] text-gray-500">{m.author}</p>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Timestamps */}
             <div className="grid grid-cols-2 gap-3">
@@ -228,7 +513,10 @@ export default function StudioPage() {
               <div className="flex items-center gap-1.5 text-[11px] text-purple-300">
                 <Clock className="h-3.5 w-3.5" />
                 <span>
-                  Clip Duration: <strong className="font-mono">{duration}s</strong> {duration <= 60 ? '✓ (Optimal for Shorts & Reels)' : '⚠ (> 60s will not be treated as a Short)'}
+                  Clip Duration: <strong className="font-mono">{duration}s</strong>{' '}
+                  {duration <= 60
+                    ? '✓ (Optimal for Shorts & Reels)'
+                    : '⚠ (> 60s will not be treated as a Short)'}
                 </span>
               </div>
             )}
@@ -243,15 +531,24 @@ export default function StudioPage() {
 
             <div>
               <label className="block text-xs font-medium text-gray-300 mb-1">
-                Title Overlay
+                On-video hook (burned into the short)
               </label>
               <input
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="FRED AGAIN - BOILER ROOM"
+                placeholder="THIS DROP HITS DIFFERENT"
                 className="w-full rounded-xl border border-[#252538] bg-[#181824] px-3.5 py-2.5 text-xs text-white uppercase focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500 transition"
               />
+              <p className="mt-1 text-[10px] text-gray-500">
+                Keep this short (a few words). Auto-caption fills it from the AI hook — not the
+                full YouTube venue title.
+              </p>
+              {scannedVideoTitle && (
+                <p className="mt-1 text-[10px] text-gray-500 truncate">
+                  Set context (not overlay): {scannedVideoTitle}
+                </p>
+              )}
             </div>
 
             {/* Font & Style Pickers */}
@@ -420,9 +717,24 @@ export default function StudioPage() {
             {/* Caption & Tags */}
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">
-                  Social Post Caption
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-gray-300">
+                    Social Post Caption
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleRegenCaption}
+                    disabled={captionBusy}
+                    className="inline-flex items-center gap-1 rounded-lg border border-purple-500/30 bg-purple-600/10 px-2 py-1 text-[10px] font-semibold text-purple-200 hover:bg-purple-600/20 transition disabled:opacity-50"
+                  >
+                    {captionBusy ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Wand2 className="h-3 w-3" />
+                    )}
+                    <span>{captionBusy ? 'Generating…' : 'Auto caption (Ollama)'}</span>
+                  </button>
+                </div>
                 <textarea
                   rows={2}
                   value={caption}
@@ -430,6 +742,15 @@ export default function StudioPage() {
                   placeholder="Amazing transition from the set!..."
                   className="w-full rounded-xl border border-[#252538] bg-[#181824] p-3 text-xs text-white placeholder-gray-500 focus:border-purple-500 focus:outline-none transition resize-none"
                 />
+                {captionHint && (
+                  <p className="mt-1 text-[10px] text-emerald-400/90">{captionHint}</p>
+                )}
+                {selectedMoment && (
+                  <p className="mt-1 text-[10px] text-gray-500 line-clamp-1">
+                    Based on: &ldquo;{selectedMoment.text}&rdquo;
+                    {scannedCount != null ? ` · scanned ${scannedCount} comments` : ''}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -464,7 +785,7 @@ export default function StudioPage() {
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || captionBusy}
             className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 py-3.5 text-sm font-bold text-white shadow-xl shadow-purple-600/30 hover:from-purple-500 hover:to-indigo-500 transition active:scale-98 disabled:opacity-50"
           >
             <Send className="h-4 w-4" />
@@ -477,55 +798,106 @@ export default function StudioPage() {
           <div className="sticky top-20 rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-5 space-y-4">
             <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
               <Palette className="h-4 w-4 text-purple-400" />
-              <span>Live Visual Typography Preview</span>
+              <span>Clip preview</span>
             </h3>
 
-            {/* Mock 9:16 Short Viewport */}
-            <div className="relative mx-auto aspect-[9/16] w-full max-w-[280px] rounded-2xl border border-[#252538] bg-gradient-to-b from-gray-900 via-purple-950/40 to-black shadow-2xl flex flex-col items-center justify-between p-4 overflow-hidden">
-              {/* Top Bar Mock */}
-              <div className="w-full flex justify-between items-center text-[10px] text-gray-500">
-                <span className="font-mono">9:16 Short</span>
-                <span className="capitalize">{layout}</span>
+            {/* Live YouTube embed + hook overlay */}
+            <div className="relative mx-auto aspect-[9/16] w-full max-w-[280px] rounded-2xl border border-[#252538] bg-black shadow-2xl overflow-hidden">
+              {embedSrc ? (
+                <iframe
+                  key={`${youtubeId}-${startSec}-${endSec}`}
+                  src={embedSrc}
+                  title="YouTube clip preview"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                  className="absolute inset-0 h-full w-full border-0"
+                />
+              ) : (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gradient-to-b from-gray-900 via-purple-950/40 to-black p-4 text-center">
+                  <Video className="h-8 w-8 text-gray-600" />
+                  <p className="text-[11px] text-gray-500">
+                    Paste a YouTube URL to embed the set here.
+                  </p>
+                </div>
+              )}
+
+              {/* Timestamp pill */}
+              <div className="absolute top-2 left-2 z-10 flex items-center gap-1 rounded-full bg-black/75 backdrop-blur-md px-2 py-1 text-[10px] font-semibold text-white border border-white/10">
+                <Clock className="h-3 w-3 text-purple-400" />
+                <span className="font-mono">
+                  {start} → {end}
+                </span>
               </div>
 
-              {/* Center Title with selected font & style class */}
-              <div className="w-full text-center px-2 py-4">
+              {/* On-video hook overlay preview */}
+              <div className="pointer-events-none absolute inset-x-0 top-1/2 z-10 -translate-y-1/2 px-3 text-center">
                 <p
-                  className={`text-lg sm:text-xl font-black uppercase tracking-wider preview-style-${textStyle} font-${font} break-words leading-tight`}
+                  className={`text-base sm:text-lg font-black uppercase tracking-wider preview-style-${textStyle} font-${font} break-words leading-tight drop-shadow-lg`}
                 >
-                  {title || 'YOUR TITLE HERE'}
+                  {captionBusy ? '…' : title || 'YOUR HOOK HERE'}
                 </p>
               </div>
 
-              {/* Bottom Caption Mock */}
-              <div className="w-full space-y-1 bg-black/60 backdrop-blur-sm p-2.5 rounded-xl border border-white/5">
-                <p className="text-[10px] text-white line-clamp-2 leading-relaxed">
-                  {caption}
+              {/* Social caption strip */}
+              <div className="absolute inset-x-0 bottom-0 z-10 space-y-1 bg-gradient-to-t from-black via-black/85 to-transparent p-3 pt-8">
+                <p className="text-[10px] text-white/90 line-clamp-2 leading-relaxed">
+                  {captionBusy ? 'Generating caption…' : caption}
                 </p>
-                <div className="text-[9px] text-purple-400 font-mono">
-                  {tags.split(',').map((t) => `#${t.trim()}`).join(' ')}
+                <div className="text-[9px] text-purple-300 font-mono line-clamp-1">
+                  {tags
+                    .split(',')
+                    .filter((t) => t.trim())
+                    .map((t) => `#${t.trim()}`)
+                    .join(' ')}
                 </div>
               </div>
             </div>
 
-            {/* Quick Summary Pill Details */}
+            {youtubeId && (
+              <a
+                href={`https://www.youtube.com/watch?v=${youtubeId}${
+                  startSec != null ? `&t=${Math.floor(startSec)}s` : ''
+                }`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block text-center text-[10px] text-purple-300 hover:text-purple-200 transition"
+              >
+                Open moment on YouTube ↗
+              </a>
+            )}
+
+            {/* Quick Summary */}
             <div className="rounded-xl border border-[#1e1e2d] bg-[#181824] p-3 text-[11px] text-gray-400 space-y-1">
-              <div className="flex justify-between">
-                <span>Font:</span>
-                <span className="text-gray-200 capitalize">{font}</span>
+              <div className="flex justify-between gap-2">
+                <span>On-video hook:</span>
+                <span className="text-gray-200 text-right line-clamp-1 max-w-[60%]">
+                  {title}
+                </span>
               </div>
               <div className="flex justify-between">
-                <span>Style:</span>
-                <span className="text-gray-200 capitalize">{textStyle}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Grade:</span>
-                <span className="text-gray-200 capitalize">{colorGrade}</span>
+                <span>Font / style:</span>
+                <span className="text-gray-200 capitalize">
+                  {font} · {textStyle}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span>Window:</span>
-                <span className="text-gray-200 font-mono">{start} → {end}</span>
+                <span className="text-gray-200 font-mono">
+                  {start} → {end}
+                  {duration != null ? ` (${duration}s)` : ''}
+                </span>
               </div>
+              {selectedMoment && (
+                <div className="flex justify-between pt-1 border-t border-[#252538]">
+                  <span>Moment:</span>
+                  <span className="text-purple-300">
+                    #{selectedMoment.rank}
+                    {selectedMoment.cluster_size && selectedMoment.cluster_size > 1
+                      ? ` · ${selectedMoment.cluster_size} comments`
+                      : ''}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>

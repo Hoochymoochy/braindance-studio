@@ -83,6 +83,8 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
 To learn more about Next.js, take a look at the following resources:
 3. **Manual Clip Studio (`/studio`)**:
    - Slice any YouTube set by URL and timestamps (`00:15:00 → 00:15:30`).
+   - **Find clip moments from comments** — scrapes timestamped reactions on the poster host (same clustering as discovery).
+   - Click a moment to fill start/end and **auto-caption via Ollama**; regenerate anytime with the caption wand.
    - Duplicate URL checking against existing Supabase clips.
    - Typography selector with live CSS preview (`Viral Stroke`, `Neon Rave`, `Punchy Yellow`, `Dark Blur Box`, `Minimal`).
    - Target social platform toggles (YouTube, Instagram, TikTok).

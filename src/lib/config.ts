@@ -98,3 +98,54 @@ export function parseTimeToSeconds(timeStr?: string | null): number | null {
   return null;
 }
 
+/** YouTube embed URL clipped to start/end (seconds). Remount iframe when this changes. */
+export function youtubeEmbedUrl(
+  urlOrId?: string | null,
+  startSec?: number | null,
+  endSec?: number | null
+): string | null {
+  const id = extractYoutubeId(urlOrId);
+  if (!id) return null;
+  const start = Math.max(0, Math.floor(startSec ?? 0));
+  const params = new URLSearchParams({
+    start: String(start),
+    rel: '0',
+    modestbranding: '1',
+    playsinline: '1',
+  });
+  if (endSec != null && endSec > start) {
+    params.set('end', String(Math.floor(endSec)));
+  }
+  return `https://www.youtube.com/embed/${id}?${params.toString()}`;
+}
+
+/** Short on-video hook from a social caption (mirrors poster short_hook_overlay). */
+export function hookOverlayFromCaption(caption: string, maxLen = 42): string {
+  let text = (caption || '')
+    .replace(/[#@]\S+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[-–—|,.\s]+|[-–—|,.\s]+$/g, '');
+  if (!text) return 'THIS DROP HITS DIFFERENT';
+
+  const parts = text.split(/[.!?…]+|\s+[—-]\s+/).map((p) => p.trim()).filter(Boolean);
+  let chosen = '';
+  for (const part of parts) {
+    const cleaned = part
+      .replace(/^(ladies and gentlemen[,.]?\s*|check this[,.]?\s*|watch this[,.]?\s*)/i, '')
+      .trim();
+    if (cleaned.length >= 8) {
+      chosen = cleaned;
+      break;
+    }
+    if (!chosen && part.length >= 8) chosen = part;
+  }
+  text = chosen || text;
+
+  if (text.length > maxLen) {
+    const clipped = text.slice(0, maxLen).replace(/\s+\S*$/, '').trim();
+    text = clipped || text.slice(0, maxLen);
+  }
+  return (text || 'THIS DROP HITS DIFFERENT').toUpperCase();
+}
+

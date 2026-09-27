@@ -51,8 +51,28 @@ export interface SourceComment {
   text: string;
   author?: string;
   likes?: number;
+  like_count?: number;
   entry_timestamp?: string;
   entry_seconds?: number;
+  comment_id?: string;
+}
+
+/** Timestamped / clustered comment moment from Manual Clip Studio scan. */
+export interface StudioCommentMoment {
+  rank: number;
+  text: string;
+  like_count: number;
+  likes: number;
+  likes_label?: string;
+  likes_peak?: number;
+  author?: string | null;
+  comment_id?: string;
+  entry_seconds?: number;
+  entry_timestamp: string;
+  end_timestamp: string;
+  duration_sec: number;
+  cluster_size?: number;
+  comments?: SourceComment[];
 }
 
 export interface DiscoveryCandidate {
