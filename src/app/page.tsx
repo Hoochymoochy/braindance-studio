@@ -9,12 +9,14 @@ import {
   DEFAULT_OVERLAY_FONT,
   DEFAULT_OVERLAY_FONT_SIZE,
   DEFAULT_OVERLAY_STYLE,
+  DEFAULT_OVERLAY_TEXT_Y,
   OVERLAY_FONTS,
   OVERLAY_STYLES,
   persistOverlayTypography,
   readStoredOverlayFont,
   readStoredOverlayFontSize,
   readStoredOverlayStyle,
+  readStoredOverlayTextY,
 } from '@/lib/config';
 
 export default function ReviewPage() {
@@ -29,6 +31,7 @@ export default function ReviewPage() {
   const [font, setFont] = useState(DEFAULT_OVERLAY_FONT);
   const [textStyle, setTextStyle] = useState(DEFAULT_OVERLAY_STYLE);
   const [fontSize, setFontSize] = useState(DEFAULT_OVERLAY_FONT_SIZE);
+  const [textY, setTextY] = useState(DEFAULT_OVERLAY_TEXT_Y);
   const [showTextSize, setShowTextSize] = useState(false);
   const [typographyReady, setTypographyReady] = useState(false);
 
@@ -39,13 +42,14 @@ export default function ReviewPage() {
     setFont(readStoredOverlayFont());
     setTextStyle(readStoredOverlayStyle());
     setFontSize(readStoredOverlayFontSize());
+    setTextY(readStoredOverlayTextY());
     setTypographyReady(true);
   }, []);
 
   useEffect(() => {
     if (!typographyReady) return;
-    persistOverlayTypography(font, textStyle, fontSize);
-  }, [font, textStyle, fontSize, typographyReady]);
+    persistOverlayTypography(font, textStyle, fontSize, textY);
+  }, [font, textStyle, fontSize, textY, typographyReady]);
 
   const currentCandidate = candidates[currentIndex] || null;
   const hookOverlay = currentCandidate?.caption
@@ -251,6 +255,28 @@ export default function ReviewPage() {
               className="hook-size-slider w-full"
             />
           </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="review-text-y" className="text-[11px] font-medium text-gray-300">
+                Height
+              </label>
+              <span className="font-mono text-[10px] text-purple-300">{textY}%</span>
+            </div>
+            <input
+              id="review-text-y"
+              type="range"
+              min={15}
+              max={85}
+              step={1}
+              value={textY}
+              onChange={(e) => setTextY(Number(e.target.value))}
+              className="hook-size-slider w-full"
+            />
+            <div className="flex justify-between text-[10px] text-gray-500">
+              <span>Higher</span>
+              <span>Lower</span>
+            </div>
+          </div>
         </div>
       )}
 
@@ -341,10 +367,10 @@ export default function ReviewPage() {
                 </a>
               )}
 
-              {/* Solid band sits on the burned-in venue title and shows the hook instead */}
+              {/* Caption hook only — burned-in set title is cropped off the preview */}
               <div
-                className="pointer-events-none absolute inset-x-0 z-10 bg-black py-5 text-center"
-                style={{ top: '16%' }}
+                className="pointer-events-none absolute inset-x-0 z-10 -translate-y-1/2 px-2 text-center"
+                style={{ top: `${textY}%` }}
               >
                 <p
                   className={`font-black uppercase tracking-wider preview-style-${textStyle} font-${font} break-words leading-tight`}

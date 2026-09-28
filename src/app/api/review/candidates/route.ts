@@ -4,6 +4,21 @@ import { getServiceSupabase } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
 
+function withPreviewCacheBust(
+  previewUrl: string | null | undefined,
+  posterUrl: string
+): string | null {
+  if (!previewUrl) return null;
+  let url = previewUrl;
+  if (url.startsWith('/') && posterUrl) {
+    url = `${posterUrl}${url}`;
+  }
+  if (!url.includes('v=notitle')) {
+    url += url.includes('?') ? '&v=notitle' : '?v=notitle';
+  }
+  return url;
+}
+
 export async function GET() {
   const posterUrl = getPosterApiBaseUrl();
 
@@ -16,7 +31,11 @@ export async function GET() {
       });
       if (res.ok) {
         const data = await res.json();
-        return NextResponse.json(data);
+        const candidates = (data.candidates || []).map((c: Record<string, unknown>) => ({
+          ...c,
+          preview_url: withPreviewCacheBust(c.preview_url as string | null, posterUrl),
+        }));
+        return NextResponse.json({ ...data, candidates, count: candidates.length });
       }
     } catch {
       // Fall through to Supabase query
@@ -45,13 +64,10 @@ export async function GET() {
     }
 
     // Format preview URL with poster base if relative
-    const candidates = (data || []).map((c) => {
-      let previewUrl = c.preview_url;
-      if (previewUrl && previewUrl.startsWith('/') && posterUrl) {
-        previewUrl = `${posterUrl}${previewUrl}`;
-      }
-      return { ...c, preview_url: previewUrl };
-    });
+    const candidates = (data || []).map((c) => ({
+      ...c,
+      preview_url: withPreviewCacheBust(c.preview_url as string | null, posterUrl),
+    }));
 
     return NextResponse.json({
       success: true,

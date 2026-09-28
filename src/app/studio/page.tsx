@@ -26,12 +26,14 @@ import {
   DEFAULT_OVERLAY_FONT,
   DEFAULT_OVERLAY_FONT_SIZE,
   DEFAULT_OVERLAY_STYLE,
+  DEFAULT_OVERLAY_TEXT_Y,
   OVERLAY_FONTS,
   OVERLAY_STYLES,
   persistOverlayTypography,
   readStoredOverlayFont,
   readStoredOverlayFontSize,
   readStoredOverlayStyle,
+  readStoredOverlayTextY,
 } from '@/lib/config';
 import type { StudioCommentMoment } from '@/types';
 
@@ -50,6 +52,8 @@ export default function StudioPage() {
   const [textStyle, setTextStyle] = useState(DEFAULT_OVERLAY_STYLE);
   /** Center hook size in the phone preview (px). Also drives side padding. */
   const [fontSize, setFontSize] = useState(DEFAULT_OVERLAY_FONT_SIZE);
+  /** Vertical position of hook as % from top (50 = center). */
+  const [textY, setTextY] = useState(DEFAULT_OVERLAY_TEXT_Y);
   const [colorGrade, setColorGrade] = useState('none');
   const [layout, setLayout] = useState('fullscreen');
   const [typographyReady, setTypographyReady] = useState(false);
@@ -64,13 +68,14 @@ export default function StudioPage() {
     setFont(readStoredOverlayFont());
     setTextStyle(readStoredOverlayStyle());
     setFontSize(readStoredOverlayFontSize());
+    setTextY(readStoredOverlayTextY());
     setTypographyReady(true);
   }, []);
 
   useEffect(() => {
     if (!typographyReady) return;
-    persistOverlayTypography(font, textStyle, fontSize);
-  }, [font, textStyle, fontSize, typographyReady]);
+    persistOverlayTypography(font, textStyle, fontSize, textY);
+  }, [font, textStyle, fontSize, textY, typographyReady]);
 
   // Platforms
   const [ytChecked, setYtChecked] = useState(true);
@@ -643,6 +648,30 @@ export default function StudioPage() {
               </div>
             </div>
 
+            {/* Vertical position */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label htmlFor="hook-text-y" className="text-xs font-medium text-gray-300">
+                  Text height
+                </label>
+                <span className="font-mono text-[10px] text-purple-300">{textY}%</span>
+              </div>
+              <input
+                id="hook-text-y"
+                type="range"
+                min={15}
+                max={85}
+                step={1}
+                value={textY}
+                onChange={(e) => setTextY(Number(e.target.value))}
+                className="hook-size-slider w-full"
+              />
+              <div className="mt-1 flex justify-between text-[10px] text-gray-500">
+                <span>Higher</span>
+                <span>Lower</span>
+              </div>
+            </div>
+
             {/* Layout & Color */}
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -884,8 +913,8 @@ export default function StudioPage() {
 
               {/* On-video hook overlay preview */}
               <div
-                className="pointer-events-none absolute inset-x-0 top-1/2 z-10 -translate-y-1/2 text-center"
-                style={{ paddingLeft: textPadding, paddingRight: textPadding }}
+                className="pointer-events-none absolute inset-x-0 z-10 -translate-y-1/2 text-center"
+                style={{ top: `${textY}%`, paddingLeft: textPadding, paddingRight: textPadding }}
               >
                 <p
                   className={`font-black uppercase tracking-wider preview-style-${textStyle} font-${font} break-words leading-tight drop-shadow-lg`}
@@ -934,7 +963,7 @@ export default function StudioPage() {
               <div className="flex justify-between">
                 <span>Font / style:</span>
                 <span className="text-gray-200 capitalize">
-                  {font} · {textStyle} · {fontSize}px
+                  {font} · {textStyle} · {fontSize}px · {textY}%
                 </span>
               </div>
               <div className="flex justify-between">

@@ -152,10 +152,13 @@ export function hookOverlayFromCaption(caption: string, maxLen = 42): string {
 export const OVERLAY_FONT_SIZE_KEY = 'dj-clipping-hook-font-size';
 export const OVERLAY_FONT_KEY = 'dj-clipping-hook-font';
 export const OVERLAY_STYLE_KEY = 'dj-clipping-hook-style';
+export const OVERLAY_TEXT_Y_KEY = 'dj-clipping-hook-text-y';
 
 export const DEFAULT_OVERLAY_FONT_SIZE = 18;
 export const DEFAULT_OVERLAY_FONT = 'impact';
 export const DEFAULT_OVERLAY_STYLE = 'stroke';
+/** Vertical position of on-video hook as % from top (50 = center). */
+export const DEFAULT_OVERLAY_TEXT_Y = 50;
 
 export const OVERLAY_FONTS = [
   { value: 'impact', label: 'Impact (Bold Classic)' },
@@ -197,10 +200,23 @@ export function readStoredOverlayStyle(): string {
   return OVERLAY_STYLE_VALUES.has(raw) ? raw : DEFAULT_OVERLAY_STYLE;
 }
 
-export function persistOverlayTypography(font: string, textStyle: string, fontSize: number): void {
+export function readStoredOverlayTextY(): number {
+  if (typeof window === 'undefined') return DEFAULT_OVERLAY_TEXT_Y;
+  const raw = Number(window.localStorage.getItem(OVERLAY_TEXT_Y_KEY));
+  if (!Number.isFinite(raw)) return DEFAULT_OVERLAY_TEXT_Y;
+  return Math.min(85, Math.max(15, Math.round(raw)));
+}
+
+export function persistOverlayTypography(
+  font: string,
+  textStyle: string,
+  fontSize: number,
+  textY: number
+): void {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(OVERLAY_FONT_KEY, font);
   window.localStorage.setItem(OVERLAY_STYLE_KEY, textStyle);
   window.localStorage.setItem(OVERLAY_FONT_SIZE_KEY, String(fontSize));
+  window.localStorage.setItem(OVERLAY_TEXT_Y_KEY, String(textY));
 }
 
