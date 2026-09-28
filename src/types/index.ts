@@ -1,6 +1,6 @@
 export type Platform = 'youtube' | 'instagram' | 'tiktok';
 
-export type PostStatus = 'pending' | 'success' | 'failed';
+export type PostStatus = 'pending' | 'processing' | 'success' | 'failed' | 'uncertain';
 
 export type CandidateStatus =
   | 'previewing'

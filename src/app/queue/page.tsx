@@ -84,13 +84,46 @@ export default function QueuePage() {
     return clips.find((c) => c.id === selectedId) || null;
   }, [clips, selectedId]);
 
+  const [retryingChannel, setRetryingChannel] = useState<string | null>(null);
+
   // Actions
-  const handleRetry = async (clipId: string) => {
+  const handleRetryPlatform = async (clipId: string, platform: Platform, force = false) => {
+    const key = `${clipId}:${platform}`;
+    try {
+      setRetryingChannel(key);
+      setActionBusy(true);
+      const res = await fetch(
+        `/api/clips/${encodeURIComponent(clipId)}/retry/${encodeURIComponent(platform)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force, immediate: true }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || data.detail || 'Platform retry failed');
+      }
+      await loadClips(true);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      alert(`Retry failed for ${platform}: ${msg}`);
+    } finally {
+      setRetryingChannel(null);
+      setActionBusy(false);
+    }
+  };
+
+  const handleRetry = async (clipId: string, force = false) => {
     try {
       setActionBusy(true);
-      const res = await fetch(`/api/clips/${clipId}/retry`, { method: 'POST' });
+      const res = await fetch(`/api/clips/${encodeURIComponent(clipId)}/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force, immediate: true }),
+      });
       const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || 'Retry failed');
+      if (!res.ok || !data.success) throw new Error(data.error || data.detail || 'Retry failed');
       await loadClips(true);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -311,9 +344,7 @@ export default function QueuePage() {
                             className={`rounded px-1 text-[9px] font-bold border ${
                               ch.status === 'success'
                                 ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                                : ch.status === 'failed'
-                                ? 'bg-red-500/10 border-red-500/30 text-red-400'
-                                : 'bg-gray-800 border-gray-700 text-gray-400'
+                                : ch.status === 'failed' ? 'bg-red-500/10 border-red-500/30 text-red-400' : ch.status === 'uncertain' ? 'bg-amber-500/10 border-amber-500/30 text-amber-400' : ch.status === 'processing' ? 'bg-purple-500/10 border-purple-500/30 text-purple-400 animate-pulse' : 'bg-gray-800 border-gray-700 text-gray-400'
                             }`}
                             title={`${ch.platform}: ${ch.status}`}
                           >
@@ -368,16 +399,17 @@ export default function QueuePage() {
 
                 {/* Top Action Buttons */}
                 <div className="flex items-center gap-1.5">
-                  {selectedClip.lifecycle === 'failed' && (
+                  {((selectedClip.channels || []).some((c) => c.status === 'failed' || c.status === 'uncertain') ||
+                    selectedClip.lifecycle === 'failed') && (
                     <button
                       type="button"
                       onClick={() => handleRetry(selectedClip.id)}
                       disabled={actionBusy}
                       className="flex items-center gap-1 rounded-lg bg-purple-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-purple-500 transition disabled:opacity-50"
-                      title="Retry failed platform uploads"
+                      title="Retry all failed platform uploads"
                     >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      <span>Retry</span>
+                      <RotateCcw className={`h-3.5 w-3.5 ${actionBusy && !retryingChannel ? 'animate-spin' : ''}`} />
+                      <span>Retry Failed</span>
                     </button>
                   )}
 
@@ -429,48 +461,98 @@ export default function QueuePage() {
               <div className="space-y-2">
                 <h4 className="text-xs font-bold text-gray-400">Social Publishing Channels</h4>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {(selectedClip.channels || []).map((ch: Channel) => (
-                    <div
-                      key={ch.platform}
-                      className="rounded-xl border border-[#1e1e2d] bg-[#181824] p-3 space-y-2 flex flex-col justify-between"
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5 text-xs font-bold">
-                          {getPlatformIcon(ch.platform)}
-                          <span className="capitalize">{ch.platform}</span>
-                        </div>
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[9px] font-semibold border ${
-                            ch.status === 'success'
-                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                              : ch.status === 'failed'
-                              ? 'bg-red-500/10 border-red-500/30 text-red-300'
-                              : 'bg-yellow-500/10 border-yellow-500/30 text-yellow-300'
-                          }`}
-                        >
-                          {ch.status}
-                        </span>
-                      </div>
+                  {(selectedClip.channels || []).map((ch: Channel) => {
+                    const isRetrying = retryingChannel === `${selectedClip.id}:${ch.platform}`;
+                    const isFailed = ch.status === 'failed';
+                    const isUncertain = ch.status === 'uncertain';
+                    const isProcessing = ch.status === 'processing';
+                    const canRetry = isFailed || isUncertain;
 
-                      {ch.post_url ? (
-                        <a
-                          href={ch.post_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="flex items-center gap-1 text-[11px] font-semibold text-purple-400 hover:text-purple-300"
-                        >
-                          <span>View Live Post</span>
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      ) : ch.error_message ? (
-                        <div className="text-[10px] text-red-300 bg-red-950/40 p-1.5 rounded border border-red-500/20 line-clamp-3">
-                          {ch.error_message}
+                    return (
+                      <div
+                        key={ch.platform}
+                        className="rounded-xl border border-[#1e1e2d] bg-[#181824] p-3 space-y-2 flex flex-col justify-between"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-1.5 text-xs font-bold">
+                            {getPlatformIcon(ch.platform)}
+                            <span className="capitalize">{ch.platform}</span>
+                          </div>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[9px] font-semibold border ${
+                              ch.status === 'success'
+                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                : ch.status === 'failed'
+                                ? 'bg-red-500/10 border-red-500/30 text-red-300'
+                                : ch.status === 'uncertain'
+                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                                : ch.status === 'processing'
+                                ? 'bg-purple-500/10 border-purple-500/30 text-purple-300 animate-pulse'
+                                : 'bg-yellow-500/10 border-yellow-500/30 text-yellow-300'
+                            }`}
+                          >
+                            {ch.status}
+                          </span>
                         </div>
-                      ) : (
-                        <div className="text-[10px] text-gray-500">Waiting for runner…</div>
-                      )}
-                    </div>
-                  ))}
+
+                        {ch.post_url ? (
+                          <a
+                            href={ch.post_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="flex items-center gap-1 text-[11px] font-semibold text-purple-400 hover:text-purple-300"
+                          >
+                            <span>View Live Post</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : ch.error_message ? (
+                          <div className="text-[10px] text-red-300 bg-red-950/40 p-1.5 rounded border border-red-500/20 line-clamp-3">
+                            {ch.error_message}
+                          </div>
+                        ) : isProcessing ? (
+                          <div className="text-[10px] text-purple-300 flex items-center gap-1">
+                            <RefreshCw className="h-2.5 w-2.5 animate-spin" />
+                            <span>Uploading to {ch.platform}…</span>
+                          </div>
+                        ) : (
+                          <div className="text-[10px] text-gray-500">Waiting for runner…</div>
+                        )}
+
+                        {/* Per-Platform Retry Button */}
+                        {canRetry && (
+                          <div className="pt-2 border-t border-[#252538]/60">
+                            <button
+                              type="button"
+                              onClick={() => handleRetryPlatform(selectedClip.id, ch.platform, isUncertain)}
+                              disabled={actionBusy || isRetrying}
+                              className={`flex w-full items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-50 ${
+                                isUncertain
+                                  ? 'bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25'
+                                  : 'bg-purple-600/20 border border-purple-500/30 text-purple-300 hover:bg-purple-600/30'
+                              }`}
+                              title={
+                                isUncertain
+                                  ? `Force retry ${ch.platform} (may double post)`
+                                  : `Retry upload for ${ch.platform}`
+                              }
+                            >
+                              {isRetrying ? (
+                                <>
+                                  <RefreshCw className="h-3 w-3 animate-spin text-purple-300" />
+                                  <span>Retrying {ch.platform}…</span>
+                                </>
+                              ) : (
+                                <>
+                                  <RotateCcw className="h-3 w-3" />
+                                  <span>{isUncertain ? `Force Retry ${ch.platform}` : `Retry ${ch.platform}`}</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
