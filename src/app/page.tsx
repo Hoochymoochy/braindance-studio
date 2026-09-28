@@ -2,8 +2,20 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { DiscoveryCandidate } from '@/types';
-import { Check, X, RefreshCw, MessageSquare, Sparkles, ExternalLink, Clock, Flame } from 'lucide-react';
+import { Check, X, RefreshCw, MessageSquare, Sparkles, ExternalLink, Clock, Flame, Type } from 'lucide-react';
 import Link from 'next/link';
+import {
+  hookOverlayFromCaption,
+  DEFAULT_OVERLAY_FONT,
+  DEFAULT_OVERLAY_FONT_SIZE,
+  DEFAULT_OVERLAY_STYLE,
+  OVERLAY_FONTS,
+  OVERLAY_STYLES,
+  persistOverlayTypography,
+  readStoredOverlayFont,
+  readStoredOverlayFontSize,
+  readStoredOverlayStyle,
+} from '@/lib/config';
 
 export default function ReviewPage() {
   const [candidates, setCandidates] = useState<DiscoveryCandidate[]>([]);
@@ -14,8 +26,31 @@ export default function ReviewPage() {
   const [error, setError] = useState<string | null>(null);
   const [showDeclineSheet, setShowDeclineSheet] = useState(false);
   const [showComments, setShowComments] = useState(false);
+  const [font, setFont] = useState(DEFAULT_OVERLAY_FONT);
+  const [textStyle, setTextStyle] = useState(DEFAULT_OVERLAY_STYLE);
+  const [fontSize, setFontSize] = useState(DEFAULT_OVERLAY_FONT_SIZE);
+  const [showTextSize, setShowTextSize] = useState(false);
+  const [typographyReady, setTypographyReady] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  const textPadding = Math.max(8, Math.round(40 - fontSize * 0.7));
+
+  useEffect(() => {
+    setFont(readStoredOverlayFont());
+    setTextStyle(readStoredOverlayStyle());
+    setFontSize(readStoredOverlayFontSize());
+    setTypographyReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!typographyReady) return;
+    persistOverlayTypography(font, textStyle, fontSize);
+  }, [font, textStyle, fontSize, typographyReady]);
+
+  const currentCandidate = candidates[currentIndex] || null;
+  const hookOverlay = currentCandidate?.caption
+    ? hookOverlayFromCaption(currentCandidate.caption)
+    : 'THIS DROP HITS DIFFERENT';
 
   const loadCandidates = useCallback(async () => {
     try {
@@ -39,8 +74,6 @@ export default function ReviewPage() {
   useEffect(() => {
     loadCandidates();
   }, [loadCandidates]);
-
-  const currentCandidate = candidates[currentIndex] || null;
 
   // Handle Approve
   const handleApprove = async () => {
@@ -144,6 +177,15 @@ export default function ReviewPage() {
             {candidates.length} {candidates.length === 1 ? 'clip left' : 'clips left'}
           </span>
           <button
+            type="button"
+            onClick={() => setShowTextSize((v) => !v)}
+            className={`transition p-1 ${showTextSize ? 'text-purple-300' : 'text-gray-400 hover:text-white'}`}
+            title="Font settings"
+            aria-label="Toggle font settings"
+          >
+            <Type className="h-3.5 w-3.5" />
+          </button>
+          <button
             onClick={loadCandidates}
             className="text-gray-400 hover:text-white transition p-1"
             title="Reload candidates"
@@ -152,6 +194,65 @@ export default function ReviewPage() {
           </button>
         </div>
       </div>
+
+      {showTextSize && (
+        <div className="w-full rounded-xl border border-[#252538] bg-[#181824] px-3 py-2.5 space-y-3">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="review-font-family" className="mb-1 block text-[11px] font-medium text-gray-300">
+                Font
+              </label>
+              <select
+                id="review-font-family"
+                value={font}
+                onChange={(e) => setFont(e.target.value)}
+                className="w-full rounded-lg border border-[#252538] bg-[#12121a] px-2 py-1.5 text-[11px] text-white focus:border-purple-500 focus:outline-none"
+              >
+                {OVERLAY_FONTS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="review-font-style" className="mb-1 block text-[11px] font-medium text-gray-300">
+                Style
+              </label>
+              <select
+                id="review-font-style"
+                value={textStyle}
+                onChange={(e) => setTextStyle(e.target.value)}
+                className="w-full rounded-lg border border-[#252538] bg-[#12121a] px-2 py-1.5 text-[11px] text-white focus:border-purple-500 focus:outline-none"
+              >
+                {OVERLAY_STYLES.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="review-font-size" className="text-[11px] font-medium text-gray-300">
+                Size
+              </label>
+              <span className="font-mono text-[10px] text-purple-300">{fontSize}px</span>
+            </div>
+            <input
+              id="review-font-size"
+              type="range"
+              min={12}
+              max={36}
+              step={1}
+              value={fontSize}
+              onChange={(e) => setFontSize(Number(e.target.value))}
+              className="hook-size-slider w-full"
+            />
+          </div>
+        </div>
+      )}
 
       {/* Main Review Stage */}
       <div className="relative my-auto flex w-full flex-1 flex-col items-center justify-center py-2">
@@ -220,7 +321,7 @@ export default function ReviewPage() {
               )}
 
               {/* Timestamp window pill badge */}
-              <div className="absolute top-3 left-3 flex items-center gap-1.5 rounded-full bg-black/70 backdrop-blur-md px-2.5 py-1 text-[11px] font-semibold text-white border border-white/10 shadow-lg">
+              <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5 rounded-full bg-black/70 backdrop-blur-md px-2.5 py-1 text-[11px] font-semibold text-white border border-white/10 shadow-lg">
                 <Clock className="h-3 w-3 text-purple-400" />
                 <span>
                   {currentCandidate.start_time || '00:00:00'} → {currentCandidate.end_time || '00:00:30'}
@@ -233,12 +334,29 @@ export default function ReviewPage() {
                   href={currentCandidate.youtube_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="absolute top-3 right-3 flex items-center gap-1 rounded-full bg-black/70 backdrop-blur-md px-2 py-1 text-[10px] font-medium text-gray-300 border border-white/10 hover:text-white transition"
+                  className="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-full bg-black/70 backdrop-blur-md px-2 py-1 text-[10px] font-medium text-gray-300 border border-white/10 hover:text-white transition"
                 >
                   <span>Source</span>
                   <ExternalLink className="h-2.5 w-2.5" />
                 </a>
               )}
+
+              {/* Solid band sits on the burned-in venue title and shows the hook instead */}
+              <div
+                className="pointer-events-none absolute inset-x-0 z-10 bg-black py-5 text-center"
+                style={{ top: '16%' }}
+              >
+                <p
+                  className={`font-black uppercase tracking-wider preview-style-${textStyle} font-${font} break-words leading-tight`}
+                  style={{
+                    fontSize: `${fontSize}px`,
+                    paddingLeft: textPadding,
+                    paddingRight: textPadding,
+                  }}
+                >
+                  {hookOverlay}
+                </p>
+              </div>
             </div>
 
             {/* Candidate Metadata */}

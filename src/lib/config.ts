@@ -149,3 +149,58 @@ export function hookOverlayFromCaption(caption: string, maxLen = 42): string {
   return (text || 'THIS DROP HITS DIFFERENT').toUpperCase();
 }
 
+export const OVERLAY_FONT_SIZE_KEY = 'dj-clipping-hook-font-size';
+export const OVERLAY_FONT_KEY = 'dj-clipping-hook-font';
+export const OVERLAY_STYLE_KEY = 'dj-clipping-hook-style';
+
+export const DEFAULT_OVERLAY_FONT_SIZE = 18;
+export const DEFAULT_OVERLAY_FONT = 'impact';
+export const DEFAULT_OVERLAY_STYLE = 'stroke';
+
+export const OVERLAY_FONTS = [
+  { value: 'impact', label: 'Impact (Bold Classic)' },
+  { value: 'bahnschrift', label: 'Bahnschrift (Clean Modern)' },
+  { value: 'gothic', label: 'Century Gothic' },
+  { value: 'segoe', label: 'Segoe UI Bold' },
+  { value: 'arial', label: 'Arial Bold' },
+  { value: 'trebuchet', label: 'Trebuchet MS' },
+  { value: 'verdana', label: 'Verdana Bold' },
+] as const;
+
+export const OVERLAY_STYLES = [
+  { value: 'stroke', label: 'Viral Stroke (TikTok Outline)' },
+  { value: 'neon', label: 'Neon Rave (Cyan Glow)' },
+  { value: 'yellow', label: 'Punchy Yellow' },
+  { value: 'box', label: 'Dark Blur Pill Box' },
+  { value: 'minimal', label: 'Minimal Typography' },
+] as const;
+
+const OVERLAY_FONT_VALUES = new Set<string>(OVERLAY_FONTS.map((f) => f.value));
+const OVERLAY_STYLE_VALUES = new Set<string>(OVERLAY_STYLES.map((s) => s.value));
+
+export function readStoredOverlayFontSize(): number {
+  if (typeof window === 'undefined') return DEFAULT_OVERLAY_FONT_SIZE;
+  const raw = Number(window.localStorage.getItem(OVERLAY_FONT_SIZE_KEY));
+  if (!Number.isFinite(raw)) return DEFAULT_OVERLAY_FONT_SIZE;
+  return Math.min(36, Math.max(12, Math.round(raw)));
+}
+
+export function readStoredOverlayFont(): string {
+  if (typeof window === 'undefined') return DEFAULT_OVERLAY_FONT;
+  const raw = window.localStorage.getItem(OVERLAY_FONT_KEY) || '';
+  return OVERLAY_FONT_VALUES.has(raw) ? raw : DEFAULT_OVERLAY_FONT;
+}
+
+export function readStoredOverlayStyle(): string {
+  if (typeof window === 'undefined') return DEFAULT_OVERLAY_STYLE;
+  const raw = window.localStorage.getItem(OVERLAY_STYLE_KEY) || '';
+  return OVERLAY_STYLE_VALUES.has(raw) ? raw : DEFAULT_OVERLAY_STYLE;
+}
+
+export function persistOverlayTypography(font: string, textStyle: string, fontSize: number): void {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(OVERLAY_FONT_KEY, font);
+  window.localStorage.setItem(OVERLAY_STYLE_KEY, textStyle);
+  window.localStorage.setItem(OVERLAY_FONT_SIZE_KEY, String(fontSize));
+}
+

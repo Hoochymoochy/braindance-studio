@@ -18,7 +18,21 @@ import {
   Wand2,
   Search,
 } from 'lucide-react';
-import { parseTimeToSeconds, extractYoutubeId, youtubeEmbedUrl, hookOverlayFromCaption } from '@/lib/config';
+import {
+  parseTimeToSeconds,
+  extractYoutubeId,
+  youtubeEmbedUrl,
+  hookOverlayFromCaption,
+  DEFAULT_OVERLAY_FONT,
+  DEFAULT_OVERLAY_FONT_SIZE,
+  DEFAULT_OVERLAY_STYLE,
+  OVERLAY_FONTS,
+  OVERLAY_STYLES,
+  persistOverlayTypography,
+  readStoredOverlayFont,
+  readStoredOverlayFontSize,
+  readStoredOverlayStyle,
+} from '@/lib/config';
 import type { StudioCommentMoment } from '@/types';
 
 const DEFAULT_HOOK = 'THIS DROP HITS DIFFERENT';
@@ -32,14 +46,31 @@ export default function StudioPage() {
   const [end, setEnd] = useState('00:00:30');
   /** On-video hook overlay (burned into the short) — keep short & punchy */
   const [title, setTitle] = useState(DEFAULT_HOOK);
-  const [font, setFont] = useState('impact');
-  const [textStyle, setTextStyle] = useState('stroke');
+  const [font, setFont] = useState(DEFAULT_OVERLAY_FONT);
+  const [textStyle, setTextStyle] = useState(DEFAULT_OVERLAY_STYLE);
+  /** Center hook size in the phone preview (px). Also drives side padding. */
+  const [fontSize, setFontSize] = useState(DEFAULT_OVERLAY_FONT_SIZE);
   const [colorGrade, setColorGrade] = useState('none');
   const [layout, setLayout] = useState('fullscreen');
+  const [typographyReady, setTypographyReady] = useState(false);
+  /** Horizontal inset so larger type still fits the frame */
+  const textPadding = Math.max(8, Math.round(40 - fontSize * 0.7));
   const [caption, setCaption] = useState(
     'Insane energy at this Boiler Room set! 🔥 Tag a friend who needs to see this.'
   );
   const [tags, setTags] = useState('DJ,EDM,BoilerRoom,ElectronicMusic');
+
+  useEffect(() => {
+    setFont(readStoredOverlayFont());
+    setTextStyle(readStoredOverlayStyle());
+    setFontSize(readStoredOverlayFontSize());
+    setTypographyReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!typographyReady) return;
+    persistOverlayTypography(font, textStyle, fontSize);
+  }, [font, textStyle, fontSize, typographyReady]);
 
   // Platforms
   const [ytChecked, setYtChecked] = useState(true);
@@ -562,13 +593,11 @@ export default function StudioPage() {
                   onChange={(e) => setFont(e.target.value)}
                   className="w-full rounded-xl border border-[#252538] bg-[#181824] px-3 py-2 text-xs text-white focus:border-purple-500 focus:outline-none transition"
                 >
-                  <option value="impact">Impact (Bold Classic)</option>
-                  <option value="bahnschrift">Bahnschrift (Clean Modern)</option>
-                  <option value="gothic">Century Gothic</option>
-                  <option value="segoe">Segoe UI Bold</option>
-                  <option value="arial">Arial Bold</option>
-                  <option value="trebuchet">Trebuchet MS</option>
-                  <option value="verdana">Verdana Bold</option>
+                  {OVERLAY_FONTS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -581,12 +610,36 @@ export default function StudioPage() {
                   onChange={(e) => setTextStyle(e.target.value)}
                   className="w-full rounded-xl border border-[#252538] bg-[#181824] px-3 py-2 text-xs text-white focus:border-purple-500 focus:outline-none transition"
                 >
-                  <option value="stroke">Viral Stroke (TikTok Outline)</option>
-                  <option value="neon">Neon Rave (Cyan Glow)</option>
-                  <option value="yellow">Punchy Yellow</option>
-                  <option value="box">Dark Blur Pill Box</option>
-                  <option value="minimal">Minimal Typography</option>
+                  {OVERLAY_STYLES.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
+              </div>
+            </div>
+
+            {/* Center hook size */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label htmlFor="hook-font-size" className="text-xs font-medium text-gray-300">
+                  Center text size
+                </label>
+                <span className="font-mono text-[10px] text-purple-300">{fontSize}px</span>
+              </div>
+              <input
+                id="hook-font-size"
+                type="range"
+                min={12}
+                max={36}
+                step={1}
+                value={fontSize}
+                onChange={(e) => setFontSize(Number(e.target.value))}
+                className="hook-size-slider w-full"
+              />
+              <div className="mt-1 flex justify-between text-[10px] text-gray-500">
+                <span>Smaller</span>
+                <span>Larger</span>
               </div>
             </div>
 
@@ -830,9 +883,13 @@ export default function StudioPage() {
               </div>
 
               {/* On-video hook overlay preview */}
-              <div className="pointer-events-none absolute inset-x-0 top-1/2 z-10 -translate-y-1/2 px-3 text-center">
+              <div
+                className="pointer-events-none absolute inset-x-0 top-1/2 z-10 -translate-y-1/2 text-center"
+                style={{ paddingLeft: textPadding, paddingRight: textPadding }}
+              >
                 <p
-                  className={`text-base sm:text-lg font-black uppercase tracking-wider preview-style-${textStyle} font-${font} break-words leading-tight drop-shadow-lg`}
+                  className={`font-black uppercase tracking-wider preview-style-${textStyle} font-${font} break-words leading-tight drop-shadow-lg`}
+                  style={{ fontSize: `${fontSize}px` }}
                 >
                   {captionBusy ? '…' : title || 'YOUR HOOK HERE'}
                 </p>
@@ -877,7 +934,7 @@ export default function StudioPage() {
               <div className="flex justify-between">
                 <span>Font / style:</span>
                 <span className="text-gray-200 capitalize">
-                  {font} · {textStyle}
+                  {font} · {textStyle} · {fontSize}px
                 </span>
               </div>
               <div className="flex justify-between">
