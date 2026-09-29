@@ -50,7 +50,9 @@ export async function GET() {
         scheduled_at: (row.scheduled_at as string) || null,
         caption: (row.caption as string) || null,
         tags: (row.tags as string[]) || null,
-        platforms: (row.platforms as string[]) || null,
+        platforms:
+          (row.platforms as string[]) ||
+          (channels.length > 0 ? channels.map((c) => c.platform) : null),
         created_at: String(row.created_at || ''),
         updated_at: String(row.updated_at || ''),
         channels,
@@ -128,7 +130,6 @@ export async function POST(req: NextRequest) {
         end_time: end,
         caption: caption || null,
         tags: Array.isArray(tags) ? tags : null,
-        platforms: Array.isArray(platforms) ? platforms : null,
         scheduled_at: scheduled_at || null,
         posted: false,
       })
@@ -147,7 +148,10 @@ export async function POST(req: NextRequest) {
     }));
 
     if (channelRows.length > 0) {
-      await supabase.from('channels').insert(channelRows);
+      const { error: channelError } = await supabase.from('channels').insert(channelRows);
+      if (channelError) {
+        console.error('Failed to insert channel rows:', channelError);
+      }
     }
 
     // Also optionally trigger poster backend if CLIP_API_BASE_URL is configured
@@ -166,7 +170,11 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      clip,
+      clip: {
+        ...clip,
+        channels: channelRows,
+        platforms: Array.isArray(platforms) ? platforms : null,
+      },
       message: 'Clip queued successfully!',
     });
   } catch (err: unknown) {
