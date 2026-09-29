@@ -383,7 +383,11 @@ export default function StudioPage() {
         throw new Error(data.error || 'Failed to queue clip');
       }
 
-      setSuccessMessage('Clip successfully registered into the posting queue!');
+      setSuccessMessage(
+        data.render_status === 'rendering' || data.render_status === 'ready'
+          ? 'Queued — poster is rendering the video file now.'
+          : data.message || 'Clip registered. Check that the poster backend is reachable for rendering.'
+      );
       setTimeout(() => {
         router.push('/queue');
       }, 1500);

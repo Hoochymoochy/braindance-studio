@@ -154,17 +154,26 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Also optionally trigger poster backend if CLIP_API_BASE_URL is configured
+    // Kick GPU render on the poster host → clips/{id}/clip.mp4
+    // (metadata alone is not enough; the worker needs a local video file)
     const posterUrl = getPosterApiBaseUrl();
+    let renderStatus: string | null = null;
     if (posterUrl) {
       try {
-        await fetch(`${posterUrl}/api/update-queue`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ clip_id: clip.id }),
-        }).catch(() => {});
-      } catch {
-        // non-blocking
+        const renderRes = await fetch(
+          `${posterUrl}/api/clips/${encodeURIComponent(clip.id)}/render`,
+          { method: 'POST' }
+        );
+        const renderBody = await renderRes.json().catch(() => null);
+        if (renderRes.ok) {
+          renderStatus = (renderBody && renderBody.status) || 'rendering';
+        } else {
+          renderStatus = 'failed_to_start';
+          console.error('Poster render kickoff failed:', renderRes.status, renderBody);
+        }
+      } catch (err) {
+        renderStatus = 'unreachable';
+        console.error('Poster render kickoff error:', err);
       }
     }
 
@@ -175,7 +184,13 @@ export async function POST(req: NextRequest) {
         channels: channelRows,
         platforms: Array.isArray(platforms) ? platforms : null,
       },
-      message: 'Clip queued successfully!',
+      render_status: renderStatus,
+      message:
+        renderStatus === 'rendering' || renderStatus === 'ready'
+          ? 'Clip queued — rendering video on the poster backend.'
+          : posterUrl
+            ? 'Clip queued in Supabase, but poster render did not start. Check CLIP_API_BASE_URL / backend logs.'
+            : 'Clip queued in Supabase only (CLIP_API_BASE_URL not set — no local video will be rendered).',
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
