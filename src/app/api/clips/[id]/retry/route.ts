@@ -57,6 +57,8 @@ export async function POST(
 
       if (res.ok) {
         return NextResponse.json(data || { success: true });
+      } else if (res.status === 404) {
+        console.warn(`[Retry API] Backend endpoint returned 404 (${targetUrl.pathname}), falling back to direct Supabase update.`);
       } else {
         const errorMsg =
           data?.detail || data?.error || data?.message || `Backend returned status ${res.status}`;
