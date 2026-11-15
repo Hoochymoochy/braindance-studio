@@ -3,8 +3,8 @@ import './globals.css';
 import { Header } from '@/components/Header';
 
 export const metadata: Metadata = {
-  title: 'DJ Set Clipper Studio & Discovery Review',
-  description: 'Turn YouTube DJ sets into viral vertical shorts. Review AI discovery candidates and manage social queue for YouTube, Instagram, and TikTok.',
+  title: 'DJ Clipper',
+  description: 'Import clips, trim, splice, and export rough cuts.',
 };
 
 export default function RootLayout({

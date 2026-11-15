@@ -1,0 +1,2641 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Film,
+  FolderOpen,
+  Pause,
+  Play,
+  Scissors,
+  SkipBack,
+  Trash2,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  ChevronDown,
+  Download,
+  Upload,
+  Plus,
+  Minus,
+  Type,
+  X,
+  Music,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  pickRecorderMime,
+  renderTimelineAudioBuffer,
+} from '@/lib/editorAudio';
+import {
+  type CaptionClip,
+  type MediaAsset,
+  type TimelineClip,
+  AUDIO_LANE_BASE,
+  AUDIO_SECTION_HEADER_PX,
+  CAPTION_LANE_HEIGHT_PX,
+  LANE_GUTTER_PX,
+  LANE_HEIGHT_PX,
+  MAX_AUDIO_LANES,
+  MAX_LANES,
+  audioLaneIndex,
+  captionAtTime,
+  captionEnd,
+  clamp,
+  clipDuration,
+  clipEnd,
+  drawHookOverlay,
+  formatTimecode,
+  buildTimelineTicks,
+  formatRulerLabel,
+  isAudioLane,
+  isMediaFile,
+  loadMediaMeta,
+  loadVideoMetaFromUrl,
+  pixelsPerSecond,
+  resolveAudioPlayhead,
+  resolvePlayhead,
+  resolveVideoPlayhead,
+  timelineDuration,
+  timelineTickStep,
+  toAudioLane,
+  uid,
+} from '@/lib/editor';
+import {
+  clipInlineUrl,
+  takeEditorImports,
+  type PendingEditorImport,
+} from '@/lib/editorImport';
+import {
+  DEFAULT_OVERLAY_FONT,
+  DEFAULT_OVERLAY_FONT_SIZE,
+  DEFAULT_OVERLAY_STYLE,
+  DEFAULT_OVERLAY_TEXT_Y,
+  OVERLAY_FONTS,
+  OVERLAY_STYLES,
+  persistOverlayTypography,
+  readStoredOverlayFont,
+  readStoredOverlayFontSize,
+  readStoredOverlayStyle,
+  readStoredOverlayTextY,
+} from '@/lib/config';
+
+const DEFAULT_HOOK = 'THIS DROP HITS DIFFERENT';
+
+export default function EditorPage() {
+  const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const [clips, setClips] = useState<TimelineClip[]>([]);
+  const [laneCount, setLaneCount] = useState(2);
+  const [audioLaneCount, setAudioLaneCount] = useState(1);
+  const [activeLane, setActiveLane] = useState(0);
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
+  const selectedClipId = selectedClipIds[selectedClipIds.length - 1] ?? null;
+  const selectedClipIdsRef = useRef(selectedClipIds);
+  const [playhead, setPlayhead] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const playOriginRef = useRef(0);
+  const [zoom, setZoom] = useState(1);
+  const [error, setError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [mediaSidebarOpen, setMediaSidebarOpen] = useState(true);
+  const [mutedLanes, setMutedLanes] = useState<Set<number>>(() => new Set());
+  const mutedLanesRef = useRef(mutedLanes);
+
+  const [captions, setCaptions] = useState<CaptionClip[]>([]);
+  const [selectedCaptionId, setSelectedCaptionId] = useState<string | null>(null);
+  const [showCaptionPanel, setShowCaptionPanel] = useState(false);
+  const [hookFont, setHookFont] = useState(DEFAULT_OVERLAY_FONT);
+  const [hookStyle, setHookStyle] = useState(DEFAULT_OVERLAY_STYLE);
+  const [hookFontSize, setHookFontSize] = useState(DEFAULT_OVERLAY_FONT_SIZE);
+  const [hookTextY, setHookTextY] = useState(DEFAULT_OVERLAY_TEXT_Y);
+  const [hookReady, setHookReady] = useState(false);
+  const hookPad = Math.max(8, Math.round(40 - hookFontSize * 0.7));
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const rafRef = useRef<number | null>(null);
+  const lastTickRef = useRef<number | null>(null);
+  const playheadRef = useRef(0);
+  const clipsRef = useRef(clips);
+  const captionsRef = useRef(captions);
+  const assetsRef = useRef(assets);
+  const studioImportDoneRef = useRef(false);
+  const draggingPlayheadRef = useRef(false);
+  const [draggingPlayhead, setDraggingPlayhead] = useState(false);
+  const [dropLane, setDropLane] = useState<number | null>(null);
+  const audioLaneCountRef = useRef(audioLaneCount);
+  const [draggingAsset, setDraggingAsset] = useState(false);
+  const [draggingClipId, setDraggingClipId] = useState<string | null>(null);
+  const clipDragRef = useRef<{
+    clipId: string;
+    offset: number;
+    /** Selected clips' positions at drag start (for multi-move). */
+    origins: Record<string, { start: number; lane: number }>;
+    recordedHistory: boolean;
+  } | null>(null);
+  const pastRef = useRef<{ clips: TimelineClip[]; captions: CaptionClip[] }[]>(
+    []
+  );
+  const futureRef = useRef<{ clips: TimelineClip[]; captions: CaptionClip[] }[]>(
+    []
+  );
+  const applyingHistoryRef = useRef(false);
+  const trimHistoryRecordedRef = useRef(false);
+  const captionTrimHistoryRecordedRef = useRef(false);
+  const captionDragRef = useRef<{
+    captionId: string;
+    offset: number;
+    recordedHistory: boolean;
+  } | null>(null);
+  const [draggingCaptionId, setDraggingCaptionId] = useState<string | null>(null);
+  const [trimmingClipId, setTrimmingClipId] = useState<string | null>(null);
+  const [trimmingCaptionId, setTrimmingCaptionId] = useState<string | null>(null);
+  const trimEdgeRef = useRef<{
+    clipId: string;
+    edge: 'left' | 'right';
+    originX: number;
+    start: number;
+    inPoint: number;
+    outPoint: number;
+    assetDuration: number;
+  } | null>(null);
+  const captionTrimRef = useRef<{
+    captionId: string;
+    edge: 'left' | 'right';
+    originX: number;
+    start: number;
+    duration: number;
+  } | null>(null);
+  const [trimmingEdge, setTrimmingEdge] = useState<'left' | 'right' | null>(null);
+
+  useEffect(() => {
+    clipsRef.current = clips;
+  }, [clips]);
+  useEffect(() => {
+    captionsRef.current = captions;
+  }, [captions]);
+  useEffect(() => {
+    assetsRef.current = assets;
+  }, [assets]);
+  useEffect(() => {
+    playheadRef.current = playhead;
+  }, [playhead]);
+  useEffect(() => {
+    mutedLanesRef.current = mutedLanes;
+  }, [mutedLanes]);
+  useEffect(() => {
+    audioLaneCountRef.current = audioLaneCount;
+  }, [audioLaneCount]);
+  useEffect(() => {
+    selectedClipIdsRef.current = selectedClipIds;
+  }, [selectedClipIds]);
+
+  const takeSnapshot = useCallback(
+    () => ({
+      clips: clipsRef.current.map((c) => ({ ...c })),
+      captions: captionsRef.current.map((c) => ({ ...c })),
+    }),
+    []
+  );
+
+  const recordHistory = useCallback(() => {
+    if (applyingHistoryRef.current) return;
+    pastRef.current.push(takeSnapshot());
+    if (pastRef.current.length > 60) pastRef.current.shift();
+    futureRef.current = [];
+  }, [takeSnapshot]);
+
+  const undo = useCallback(() => {
+    if (pastRef.current.length === 0) return;
+    futureRef.current.push(takeSnapshot());
+    const prev = pastRef.current.pop();
+    if (!prev) return;
+    applyingHistoryRef.current = true;
+    clipsRef.current = prev.clips;
+    captionsRef.current = prev.captions;
+    setClips(prev.clips);
+    setCaptions(prev.captions);
+    applyingHistoryRef.current = false;
+  }, [takeSnapshot]);
+
+  const redo = useCallback(() => {
+    if (futureRef.current.length === 0) return;
+    pastRef.current.push(takeSnapshot());
+    const next = futureRef.current.pop();
+    if (!next) return;
+    applyingHistoryRef.current = true;
+    clipsRef.current = next.clips;
+    captionsRef.current = next.captions;
+    setClips(next.clips);
+    setCaptions(next.captions);
+    applyingHistoryRef.current = false;
+  }, [takeSnapshot]);
+
+  useEffect(() => {
+    setHookFont(readStoredOverlayFont());
+    setHookStyle(readStoredOverlayStyle());
+    setHookFontSize(readStoredOverlayFontSize());
+    setHookTextY(readStoredOverlayTextY());
+    setHookReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!hookReady) return;
+    persistOverlayTypography(hookFont, hookStyle, hookFontSize, hookTextY);
+  }, [hookFont, hookStyle, hookFontSize, hookTextY, hookReady]);
+
+  const ingestPending = useCallback(async (items: PendingEditorImport[], addToTimeline: boolean) => {
+    if (items.length === 0) return;
+    setImporting(true);
+    setError(null);
+    try {
+      const loaded: MediaAsset[] = [];
+      const timelineAdds: TimelineClip[] = [];
+      for (const item of items) {
+        const meta = await loadVideoMetaFromUrl(item.url, item.name);
+        const asset: MediaAsset = {
+          id: uid('asset'),
+          ...meta,
+          revokeOnClear: item.revokeOnClear ?? meta.revokeOnClear,
+        };
+        loaded.push(asset);
+        if (addToTimeline) {
+          const dur = asset.duration || 1;
+          const start =
+            timelineAdds.length === 0
+              ? 0
+              : clipEnd(timelineAdds[timelineAdds.length - 1]);
+          timelineAdds.push({
+            id: uid('clip'),
+            assetId: asset.id,
+            inPoint: 0,
+            outPoint: dur,
+            lane: 0,
+            start,
+          });
+        }
+      }
+      setAssets((prev) => [...prev, ...loaded]);
+      if (timelineAdds.length > 0) {
+        recordHistory();
+        setLaneCount((n) => Math.max(n, 1));
+        setClips((prev) => [...prev, ...timelineAdds]);
+        setSelectedClipIds(timelineAdds.map((c) => c.id));
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Import failed');
+    } finally {
+      setImporting(false);
+    }
+  }, [recordHistory]);
+
+  // Auto-import clips handed over from YouTube Clip studio
+  useEffect(() => {
+    if (studioImportDoneRef.current) return;
+    studioImportDoneRef.current = true;
+
+    const pending = takeEditorImports();
+    const params = new URLSearchParams(window.location.search);
+    const clipId = params.get('clipId');
+    const nameParam = params.get('name');
+
+    const items = [...pending];
+    if (clipId) {
+      const url = clipInlineUrl(clipId);
+      if (!items.some((i) => i.url === url || i.url.includes(clipId))) {
+        items.push({
+          url,
+          name: nameParam || `clip-${clipId}.mp4`,
+        });
+      }
+    }
+
+    if (items.length === 0) return;
+
+    void ingestPending(items, true).then(() => {
+      if (window.location.search) {
+        window.history.replaceState({}, '', '/editor');
+      }
+    });
+  }, [ingestPending]);
+
+  const totalDuration = useMemo(() => timelineDuration(clips), [clips]);
+  const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
+  const selectedCaption =
+    captions.find((c) => c.id === selectedCaptionId) ?? null;
+  const activeCaption = captionAtTime(captions, playhead);
+
+  const assetMap = useMemo(() => {
+    const m = new Map<string, MediaAsset>();
+    assets.forEach((a) => m.set(a.id, a));
+    return m;
+  }, [assets]);
+
+  const activeVideoHit = resolveVideoPlayhead(clips, playhead);
+  const activeAudioHit = resolveAudioPlayhead(clips, playhead);
+  const activeAsset = activeVideoHit
+    ? assetMap.get(activeVideoHit.clip.assetId) ?? null
+    : null;
+  const activeAudioAsset = activeAudioHit
+    ? assetMap.get(activeAudioHit.clip.assetId) ?? null
+    : null;
+  const audioFromAudioLane =
+    !!activeAudioHit && isAudioLane(activeAudioHit.clip.lane);
+
+  const syncMediaToPlayhead = useCallback((time: number) => {
+    const video = videoRef.current;
+    const audio = audioRef.current;
+    const clipsNow = clipsRef.current;
+    const videoHit = resolveVideoPlayhead(clipsNow, time);
+    const audioHit = resolveAudioPlayhead(clipsNow, time);
+    const muted = mutedLanesRef.current;
+
+    // --- Picture (video lanes only) ---
+    if (video) {
+      if (!videoHit) {
+        video.pause();
+        video.removeAttribute('src');
+        delete video.dataset.assetId;
+      } else {
+        const vAsset = assetsRef.current.find((a) => a.id === videoHit.clip.assetId);
+        if (vAsset) {
+          const needsSrc = video.dataset.assetId !== vAsset.id;
+          if (needsSrc) {
+            video.src = vAsset.url;
+            video.dataset.assetId = vAsset.id;
+            video.load();
+          }
+          const seekV = () => {
+            if (Math.abs(video.currentTime - videoHit.localTime) > 0.08) {
+              video.currentTime = videoHit.localTime;
+            }
+          };
+          if (needsSrc) {
+            video.onloadeddata = () => {
+              seekV();
+              if (playing) void video.play().catch(() => undefined);
+            };
+          } else {
+            seekV();
+          }
+        }
+      }
+    }
+
+    // --- Sound: Audio section wins; otherwise video lane audio ---
+    const useDedicatedAudio = !!(audioHit && isAudioLane(audioHit.clip.lane));
+    const audioMuted = audioHit ? muted.has(audioHit.clip.lane) : true;
+
+    if (video) {
+      // Mute embedded video audio whenever an Audio-lane clip is driving sound
+      // (or when that video lane itself is muted / no audio hit).
+      if (useDedicatedAudio) {
+        video.muted = true;
+      } else if (audioHit && !isAudioLane(audioHit.clip.lane)) {
+        video.muted = muted.has(audioHit.clip.lane);
+      } else {
+        video.muted = true;
+      }
+      video.volume = 1;
+    }
+
+    if (audio) {
+      if (!useDedicatedAudio || !audioHit || audioMuted) {
+        audio.pause();
+        if (!useDedicatedAudio) {
+          audio.removeAttribute('src');
+          delete audio.dataset.assetId;
+        }
+      } else {
+        const aAsset = assetsRef.current.find((a) => a.id === audioHit.clip.assetId);
+        if (aAsset) {
+          const needsSrc = audio.dataset.assetId !== aAsset.id;
+          if (needsSrc) {
+            audio.src = aAsset.url;
+            audio.dataset.assetId = aAsset.id;
+            audio.load();
+          }
+          const seekA = () => {
+            if (Math.abs(audio.currentTime - audioHit.localTime) > 0.08) {
+              audio.currentTime = audioHit.localTime;
+            }
+          };
+          if (needsSrc) {
+            audio.onloadeddata = () => {
+              seekA();
+              if (playing) void audio.play().catch(() => undefined);
+            };
+          } else {
+            seekA();
+            if (playing) void audio.play().catch(() => undefined);
+          }
+        }
+      }
+    }
+  }, [playing]);
+
+  // Playback clock
+  useEffect(() => {
+    if (!playing) {
+      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      lastTickRef.current = null;
+      videoRef.current?.pause();
+      audioRef.current?.pause();
+      return;
+    }
+
+    const tick = (now: number) => {
+      if (lastTickRef.current == null) lastTickRef.current = now;
+      const dt = (now - lastTickRef.current) / 1000;
+      lastTickRef.current = now;
+
+      let next = playheadRef.current + dt;
+      const total = timelineDuration(clipsRef.current);
+      if (next >= total) {
+        next = total;
+        setPlayhead(next);
+        setPlaying(false);
+        return;
+      }
+
+      const prevV = resolveVideoPlayhead(clipsRef.current, playheadRef.current);
+      const nextV = resolveVideoPlayhead(clipsRef.current, next);
+      const prevA = resolveAudioPlayhead(clipsRef.current, playheadRef.current);
+      const nextA = resolveAudioPlayhead(clipsRef.current, next);
+      setPlayhead(next);
+
+      if (
+        prevV?.clip.id !== nextV?.clip.id ||
+        prevV?.clip.assetId !== nextV?.clip.assetId ||
+        prevA?.clip.id !== nextA?.clip.id ||
+        prevA?.clip.assetId !== nextA?.clip.assetId
+      ) {
+        syncMediaToPlayhead(next);
+      }
+
+      rafRef.current = requestAnimationFrame(tick);
+    };
+
+    syncMediaToPlayhead(playheadRef.current);
+    void videoRef.current?.play().catch(() => undefined);
+    void audioRef.current?.play().catch(() => undefined);
+    rafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      lastTickRef.current = null;
+    };
+  }, [playing, syncMediaToPlayhead]);
+
+  // Scrub when paused
+  useEffect(() => {
+    if (playing) return;
+    syncMediaToPlayhead(playhead);
+  }, [playhead, playing, syncMediaToPlayhead, clips, assets]);
+
+  // Apply mute immediately when lane mute toggles
+  useEffect(() => {
+    syncMediaToPlayhead(playheadRef.current);
+  }, [mutedLanes, syncMediaToPlayhead]);
+
+  // Keep audio files on the Audio section if they were dropped on a V lane earlier
+  useEffect(() => {
+    setClips((prev) => {
+      let changed = false;
+      const next = prev.map((c) => {
+        const asset = assets.find((a) => a.id === c.assetId);
+        if (asset?.kind === 'audio' && !isAudioLane(c.lane)) {
+          changed = true;
+          return { ...c, lane: toAudioLane(0) };
+        }
+        return c;
+      });
+      if (changed) setAudioLaneCount((n) => Math.max(n, 1));
+      return changed ? next : prev;
+    });
+  }, [assets]);
+
+  const toggleLaneMute = (lane: number) => {
+    setMutedLanes((prev) => {
+      const next = new Set(prev);
+      if (next.has(lane)) next.delete(lane);
+      else next.add(lane);
+      return next;
+    });
+  };
+
+  const importFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files).filter(isMediaFile);
+    if (list.length === 0) {
+      setError('Drop or pick video or audio files (mp4, webm, mp3, wav, etc.).');
+      return;
+    }
+    setImporting(true);
+    setError(null);
+    try {
+      const loaded: MediaAsset[] = [];
+      for (const file of list) {
+        const meta = await loadMediaMeta(file);
+        loaded.push({ id: uid('asset'), ...meta });
+      }
+      setAssets((prev) => [...prev, ...loaded]);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Import failed');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const placeAssetOnTimeline = (
+    asset: MediaAsset,
+    lane: number,
+    start: number
+  ) => {
+    const dur = asset.duration || 1;
+    // Audio files always land on the Audio section; video stays on V lanes.
+    let targetLane: number;
+    if (asset.kind === 'audio') {
+      targetLane = isAudioLane(lane)
+        ? toAudioLane(clamp(audioLaneIndex(lane), 0, Math.max(audioLaneCount - 1, 0)))
+        : toAudioLane(0);
+      setAudioLaneCount((n) => Math.max(n, 1));
+    } else {
+      targetLane = isAudioLane(lane)
+        ? clamp(activeLane < AUDIO_LANE_BASE ? activeLane : 0, 0, Math.max(laneCount - 1, 0))
+        : clamp(lane, 0, Math.max(laneCount - 1, 0));
+    }
+    const clip: TimelineClip = {
+      id: uid('clip'),
+      assetId: asset.id,
+      inPoint: 0,
+      outPoint: dur,
+      lane: targetLane,
+      start: Math.max(0, start),
+    };
+    recordHistory();
+    setClips((prev) => [...prev, clip]);
+    setSelectedClipIds([clip.id]);
+    setActiveLane(clip.lane);
+  };
+
+  const snapClipStart = useCallback(
+    (clipId: string, proposedStart: number) => {
+      const moving = clipsRef.current.find((c) => c.id === clipId);
+      if (!moving) return Math.max(0, proposedStart);
+
+      const pps = pixelsPerSecond(zoom);
+      const threshold = Math.max(0.04, 14 / pps); // ~14px magnetic pull
+      const dur = clipDuration(moving);
+      const proposedEnd = proposedStart + dur;
+
+      const targets: number[] = [0];
+      for (const c of clipsRef.current) {
+        if (c.id === clipId) continue;
+        targets.push(c.start, clipEnd(c));
+      }
+      for (const c of captionsRef.current) {
+        targets.push(c.start, captionEnd(c));
+      }
+
+      let bestStart = proposedStart;
+      let bestDist = threshold;
+
+      for (const t of targets) {
+        const dStart = Math.abs(proposedStart - t);
+        if (dStart <= bestDist) {
+          bestDist = dStart;
+          bestStart = t;
+        }
+        const dEnd = Math.abs(proposedEnd - t);
+        if (dEnd <= bestDist) {
+          bestDist = dEnd;
+          bestStart = t - dur;
+        }
+      }
+
+      return Math.max(0, bestStart);
+    },
+    [zoom]
+  );
+
+  const clampLaneForTrack = (lane: number, trackIsAudio: boolean) => {
+    if (trackIsAudio) {
+      const idx = isAudioLane(lane)
+        ? audioLaneIndex(lane)
+        : clamp(lane, 0, Math.max(audioLaneCount - 1, 0));
+      return toAudioLane(clamp(idx, 0, Math.max(audioLaneCount - 1, 0)));
+    }
+    return clamp(
+      isAudioLane(lane) ? 0 : lane,
+      0,
+      Math.max(laneCount - 1, 0)
+    );
+  };
+
+  const moveClipGroupOnTimeline = (
+    primaryId: string,
+    lane: number,
+    start: number,
+    origins: Record<string, { start: number; lane: number }>
+  ) => {
+    const primaryOrigin = origins[primaryId];
+    if (!primaryOrigin) return;
+    const trackIsAudio = isAudioLane(primaryOrigin.lane);
+    // Keep the group on its original track (V vs A) — no cross-section drags.
+    const nextLane = clampLaneForTrack(lane, trackIsAudio);
+    const nextStart = Math.max(0, start);
+    const deltaStart = nextStart - primaryOrigin.start;
+    const primaryNextIdx = trackIsAudio
+      ? audioLaneIndex(nextLane)
+      : nextLane;
+    const primaryOriginIdx = trackIsAudio
+      ? audioLaneIndex(primaryOrigin.lane)
+      : primaryOrigin.lane;
+    const deltaLane = primaryNextIdx - primaryOriginIdx;
+    const ids = Object.keys(origins);
+
+    setClips((prev) => {
+      let changed = false;
+      const next = prev.map((c) => {
+        const origin = origins[c.id];
+        if (!origin) return c;
+        const originIdx = trackIsAudio
+          ? audioLaneIndex(origin.lane)
+          : origin.lane;
+        const laneN = clampLaneForTrack(
+          trackIsAudio ? toAudioLane(originIdx + deltaLane) : originIdx + deltaLane,
+          trackIsAudio
+        );
+        const startN = Math.max(0, origin.start + deltaStart);
+        if (c.lane === laneN && Math.abs(c.start - startN) < 0.001) return c;
+        changed = true;
+        return { ...c, lane: laneN, start: startN };
+      });
+      return changed ? next : prev;
+    });
+    setSelectedClipIds(ids);
+    setActiveLane(nextLane);
+  };
+
+  const onLaneDragOver = (e: React.DragEvent, lane: number) => {
+    const types = Array.from(e.dataTransfer.types);
+    const isOurs =
+      types.includes('application/x-dj-asset') ||
+      types.includes('text/plain');
+    if (!isOurs) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+    setDropLane(lane);
+  };
+
+  const onLaneDrop = (e: React.DragEvent, lane: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropLane(null);
+    setDraggingAsset(false);
+
+    const dropTime = Math.max(0, timeFromClientX(e.clientX));
+    const raw =
+      e.dataTransfer.getData('application/x-dj-asset') ||
+      e.dataTransfer.getData('text/plain');
+
+    if (raw.startsWith('asset:')) {
+      const assetId = raw.slice('asset:'.length);
+      const asset = assetsRef.current.find((a) => a.id === assetId);
+      if (asset) placeAssetOnTimeline(asset, lane, dropTime);
+    }
+  };
+
+  const RULER_H = 28;
+
+  const laneFromClientY = useCallback(
+    (clientY: number) => {
+      const el = trackRef.current;
+      if (!el) return 0;
+      const rect = el.getBoundingClientRect();
+      // Caption → video lanes → audio header → audio lanes
+      const y = clientY - rect.top - RULER_H - CAPTION_LANE_HEIGHT_PX;
+      const videoBlock = laneCount * LANE_HEIGHT_PX;
+      if (y < videoBlock) {
+        const indexFromTop = clamp(
+          Math.floor(y / LANE_HEIGHT_PX),
+          0,
+          Math.max(laneCount - 1, 0)
+        );
+        return laneCount - 1 - indexFromTop;
+      }
+      const audioY = y - videoBlock - AUDIO_SECTION_HEADER_PX;
+      const aCount = Math.max(audioLaneCount, 1);
+      const aIndex = clamp(Math.floor(audioY / LANE_HEIGHT_PX), 0, aCount - 1);
+      return toAudioLane(aIndex);
+    },
+    [laneCount, audioLaneCount]
+  );
+
+  const addCaptionAtPlayhead = (atTime?: number) => {
+    const start = Math.max(0, atTime ?? playheadRef.current);
+    const lastText =
+      captionsRef.current.find((c) => c.id === selectedCaptionId)?.text ||
+      captionsRef.current[captionsRef.current.length - 1]?.text ||
+      DEFAULT_HOOK;
+    const caption: CaptionClip = {
+      id: uid('cap'),
+      text: lastText.trim() || DEFAULT_HOOK,
+      start,
+      duration: 3,
+    };
+    recordHistory();
+    setCaptions((prev) => [...prev, caption]);
+    setSelectedCaptionId(caption.id);
+    setSelectedClipIds([]);
+    setShowCaptionPanel(true);
+  };
+
+  const updateSelectedCaptionText = (text: string) => {
+    if (!selectedCaptionId) return;
+    setCaptions((prev) =>
+      prev.map((c) => (c.id === selectedCaptionId ? { ...c, text } : c))
+    );
+  };
+
+  const moveCaptionOnTimeline = (captionId: string, start: number) => {
+    const nextStart = Math.max(0, start);
+    setCaptions((prev) => {
+      const current = prev.find((c) => c.id === captionId);
+      if (!current || Math.abs(current.start - nextStart) < 0.001) return prev;
+      return prev.map((c) =>
+        c.id === captionId ? { ...c, start: nextStart } : c
+      );
+    });
+  };
+
+  const snapCaptionStart = useCallback(
+    (captionId: string, proposedStart: number) => {
+      const moving = captionsRef.current.find((c) => c.id === captionId);
+      if (!moving) return Math.max(0, proposedStart);
+      const pps = pixelsPerSecond(zoom);
+      const threshold = Math.max(0.04, 14 / pps);
+      const dur = Math.max(0.05, moving.duration);
+      const proposedEnd = proposedStart + dur;
+      const targets: number[] = [0];
+      for (const c of clipsRef.current) {
+        targets.push(c.start, clipEnd(c));
+      }
+      for (const c of captionsRef.current) {
+        if (c.id === captionId) continue;
+        targets.push(c.start, captionEnd(c));
+      }
+      let bestStart = proposedStart;
+      let bestDist = threshold;
+      for (const t of targets) {
+        const dStart = Math.abs(proposedStart - t);
+        if (dStart <= bestDist) {
+          bestDist = dStart;
+          bestStart = t;
+        }
+        const dEnd = Math.abs(proposedEnd - t);
+        if (dEnd <= bestDist) {
+          bestDist = dEnd;
+          bestStart = t - dur;
+        }
+      }
+      return Math.max(0, bestStart);
+    },
+    [zoom]
+  );
+
+  const onClipPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    clip: TimelineClip
+  ) => {
+    if (trimmingClipId === clip.id || trimEdgeRef.current) return;
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const multi = e.ctrlKey || e.metaKey;
+    let ids = selectedClipIdsRef.current;
+    if (multi) {
+      if (ids.includes(clip.id)) {
+        ids = ids.filter((id) => id !== clip.id);
+        setSelectedClipIds(ids);
+        if (ids.length === 0) {
+          setActiveLane(clip.lane);
+          return;
+        }
+      } else {
+        ids = [...ids, clip.id];
+        setSelectedClipIds(ids);
+      }
+    } else if (!ids.includes(clip.id)) {
+      ids = [clip.id];
+      setSelectedClipIds(ids);
+    }
+
+    setSelectedCaptionId(null);
+    setActiveLane(clip.lane);
+    setTrimmingClipId(null);
+
+    // Ctrl/Cmd click alone = toggle selection, no drag
+    if (multi) return;
+
+    const grabTime = timeFromClientX(e.clientX);
+    const origins: Record<string, { start: number; lane: number }> = {};
+    for (const id of ids) {
+      const c = clipsRef.current.find((x) => x.id === id);
+      if (c) origins[id] = { start: c.start, lane: c.lane };
+    }
+    if (!origins[clip.id]) {
+      origins[clip.id] = { start: clip.start, lane: clip.lane };
+    }
+
+    clipDragRef.current = {
+      clipId: clip.id,
+      offset: Math.max(0, grabTime - clip.start),
+      origins,
+      recordedHistory: false,
+    };
+    setDraggingClipId(clip.id);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onClipPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = clipDragRef.current;
+    if (!drag) return;
+    if (!drag.recordedHistory) {
+      recordHistory();
+      drag.recordedHistory = true;
+    }
+    const dropTime = Math.max(0, timeFromClientX(e.clientX));
+    const rawStart = Math.max(0, dropTime - drag.offset);
+    const start = snapClipStart(drag.clipId, rawStart);
+    const lane = laneFromClientY(e.clientY);
+    moveClipGroupOnTimeline(drag.clipId, lane, start, drag.origins);
+  };
+
+  const onClipPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!clipDragRef.current) return;
+    clipDragRef.current = null;
+    setDraggingClipId(null);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // already released
+    }
+  };
+
+  const onCaptionPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    caption: CaptionClip
+  ) => {
+    if (trimmingCaptionId === caption.id || captionTrimRef.current) return;
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const grabTime = timeFromClientX(e.clientX);
+    captionDragRef.current = {
+      captionId: caption.id,
+      offset: Math.max(0, grabTime - caption.start),
+      recordedHistory: false,
+    };
+    setDraggingCaptionId(caption.id);
+    setSelectedCaptionId(caption.id);
+    setSelectedClipIds([]);
+    setTrimmingCaptionId(null);
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onCaptionPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = captionDragRef.current;
+    if (!drag) return;
+    if (!drag.recordedHistory) {
+      recordHistory();
+      drag.recordedHistory = true;
+    }
+    const dropTime = Math.max(0, timeFromClientX(e.clientX));
+    const rawStart = Math.max(0, dropTime - drag.offset);
+    moveCaptionOnTimeline(drag.captionId, snapCaptionStart(drag.captionId, rawStart));
+  };
+
+  const onCaptionPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!captionDragRef.current) return;
+    captionDragRef.current = null;
+    setDraggingCaptionId(null);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // already released
+    }
+  };
+
+  const onCaptionTrimPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    caption: CaptionClip,
+    edge: 'left' | 'right'
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    captionTrimRef.current = {
+      captionId: caption.id,
+      edge,
+      originX: e.clientX,
+      start: caption.start,
+      duration: caption.duration,
+    };
+    setTrimmingCaptionId(caption.id);
+    setTrimmingEdge(edge);
+    setSelectedCaptionId(caption.id);
+    setSelectedClipIds([]);
+    captionTrimHistoryRecordedRef.current = false;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onCaptionTrimPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const t = captionTrimRef.current;
+    if (!t) return;
+    if (!captionTrimHistoryRecordedRef.current) {
+      recordHistory();
+      captionTrimHistoryRecordedRef.current = true;
+    }
+    const dx = e.clientX - t.originX;
+    const dt = dx / pixelsPerSecond(zoom);
+    if (t.edge === 'left') {
+      const maxShrink = t.duration - 0.2;
+      const delta = clamp(dt, -t.start, maxShrink);
+      setCaptions((prev) =>
+        prev.map((c) =>
+          c.id === t.captionId
+            ? {
+                ...c,
+                start: t.start + delta,
+                duration: t.duration - delta,
+              }
+            : c
+        )
+      );
+    } else {
+      setCaptions((prev) =>
+        prev.map((c) =>
+          c.id === t.captionId
+            ? { ...c, duration: Math.max(0.2, t.duration + dt) }
+            : c
+        )
+      );
+    }
+  };
+
+  const onCaptionTrimPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!captionTrimRef.current) return;
+    captionTrimRef.current = null;
+    setTrimmingEdge(null);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // already released
+    }
+  };
+
+  const removeSelected = useCallback(() => {
+    const captionId = selectedCaptionId;
+    if (captionId) {
+      recordHistory();
+      setCaptions((prev) => prev.filter((c) => c.id !== captionId));
+      setSelectedCaptionId(null);
+      return;
+    }
+    const ids = selectedClipIdsRef.current;
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    recordHistory();
+    setClips((prev) => prev.filter((c) => !idSet.has(c.id)));
+    setSelectedClipIds([]);
+  }, [selectedCaptionId, recordHistory]);
+
+  const nudgeSelectedTime = (dir: -1 | 1) => {
+    if (selectedClipIds.length === 0) return;
+    const ids = new Set(selectedClipIds);
+    recordHistory();
+    setClips((prev) =>
+      prev.map((c) =>
+        ids.has(c.id) ? { ...c, start: Math.max(0, c.start + dir * 0.5) } : c
+      )
+    );
+  };
+
+  const moveSelectedLane = (dir: -1 | 1) => {
+    if (selectedClipIds.length === 0) return;
+    const ids = new Set(selectedClipIds);
+    recordHistory();
+    setClips((prev) =>
+      prev.map((c) => {
+        if (!ids.has(c.id)) return c;
+        if (isAudioLane(c.lane)) {
+          const idx = clamp(
+            audioLaneIndex(c.lane) + dir,
+            0,
+            Math.max(audioLaneCount - 1, 0)
+          );
+          return { ...c, lane: toAudioLane(idx) };
+        }
+        const lane = clamp(c.lane + dir, 0, Math.max(laneCount - 1, 0));
+        return { ...c, lane };
+      })
+    );
+  };
+
+  const addLane = () => {
+    setLaneCount((n) => {
+      if (n >= MAX_LANES) {
+        setError(`Max ${MAX_LANES} video lanes.`);
+        return n;
+      }
+      setError(null);
+      setActiveLane(n);
+      return n + 1;
+    });
+  };
+
+  const addAudioLane = () => {
+    setAudioLaneCount((n) => {
+      if (n >= MAX_AUDIO_LANES) {
+        setError(`Max ${MAX_AUDIO_LANES} audio lanes.`);
+        return n;
+      }
+      setError(null);
+      setActiveLane(toAudioLane(n));
+      return n + 1;
+    });
+  };
+
+  const removeLane = () => {
+    if (isAudioLane(activeLane)) {
+      setAudioLaneCount((n) => {
+        if (n <= 1) {
+          setError('Keep at least one audio lane.');
+          return n;
+        }
+        const top = toAudioLane(n - 1);
+        const occupied = clipsRef.current.some((c) => c.lane === top);
+        if (occupied) {
+          setError(`Lane A${n} still has clips — move or delete them first.`);
+          return n;
+        }
+        setError(null);
+        setActiveLane(toAudioLane(Math.max(0, n - 2)));
+        return n - 1;
+      });
+      return;
+    }
+    setLaneCount((n) => {
+      if (n <= 1) {
+        setError('Keep at least one video lane.');
+        return n;
+      }
+      const top = n - 1;
+      const occupied = clipsRef.current.some((c) => c.lane === top);
+      if (occupied) {
+        setError(`Lane V${n} still has clips — move or delete them first.`);
+        return n;
+      }
+      setError(null);
+      setActiveLane((lane) =>
+        isAudioLane(lane) ? lane : Math.min(lane, n - 2)
+      );
+      return n - 1;
+    });
+  };
+
+  const splitAtPlayhead = () => {
+    const hit = resolvePlayhead(clips, playhead);
+    if (!hit) return;
+    const { clip, localTime } = hit;
+    const minSlice = 0.1;
+    if (
+      localTime - clip.inPoint < minSlice ||
+      clip.outPoint - localTime < minSlice
+    ) {
+      setError('Move the playhead inside a clip to split.');
+      return;
+    }
+    setError(null);
+    const left: TimelineClip = {
+      ...clip,
+      id: uid('clip'),
+      outPoint: localTime,
+    };
+    const right: TimelineClip = {
+      ...clip,
+      id: uid('clip'),
+      inPoint: localTime,
+      start: playhead,
+    };
+    recordHistory();
+    setClips((prev) => {
+      const next = prev.filter((c) => c.id !== clip.id);
+      next.push(left, right);
+      return next;
+    });
+    setSelectedClipIds([right.id]);
+  };
+
+  const onTrimHandlePointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    clip: TimelineClip,
+    edge: 'left' | 'right',
+    assetDuration: number
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    trimEdgeRef.current = {
+      clipId: clip.id,
+      edge,
+      originX: e.clientX,
+      start: clip.start,
+      inPoint: clip.inPoint,
+      outPoint: clip.outPoint,
+      assetDuration: assetDuration || clip.outPoint,
+    };
+    setTrimmingEdge(edge);
+    setTrimmingClipId(clip.id);
+    setSelectedClipIds([clip.id]);
+    trimHistoryRecordedRef.current = false;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onTrimHandlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const t = trimEdgeRef.current;
+    if (!t) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!trimHistoryRecordedRef.current) {
+      recordHistory();
+      trimHistoryRecordedRef.current = true;
+    }
+    const dt = (e.clientX - t.originX) / pixelsPerSecond(zoom);
+
+    if (t.edge === 'left') {
+      // Keep the right edge fixed on the timeline while cropping the start
+      let newIn = t.inPoint + dt;
+      let newStart = t.start + dt;
+      if (newStart < 0) {
+        newIn -= newStart;
+        newStart = 0;
+      }
+      newIn = clamp(newIn, 0, t.outPoint - 0.05);
+      newStart = Math.max(0, t.start + (newIn - t.inPoint));
+      setClips((prev) =>
+        prev.map((c) =>
+          c.id === t.clipId ? { ...c, inPoint: newIn, start: newStart } : c
+        )
+      );
+    } else {
+      const newOut = clamp(t.outPoint + dt, t.inPoint + 0.05, t.assetDuration);
+      setClips((prev) =>
+        prev.map((c) => (c.id === t.clipId ? { ...c, outPoint: newOut } : c))
+      );
+    }
+  };
+
+  const onTrimHandlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!trimEdgeRef.current) return;
+    trimEdgeRef.current = null;
+    setTrimmingEdge(null);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // already released
+    }
+  };
+
+  const togglePlayWithReturn = useCallback(() => {
+    if (clipsRef.current.length === 0) return;
+    if (playing) {
+      setPlaying(false);
+      setPlayhead(playOriginRef.current);
+      return;
+    }
+    playOriginRef.current = playheadRef.current;
+    setPlaying(true);
+  }, [playing]);
+
+  // Escape / Space / Delete / Ctrl+Z / Ctrl+Shift+Z
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing =
+        !!target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+
+      if (e.key === 'Escape') {
+        setTrimmingClipId(null);
+        setTrimmingCaptionId(null);
+        setShowCaptionPanel(false);
+        setSelectedClipIds([]);
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (typing) return;
+        e.preventDefault();
+        undo();
+        return;
+      }
+      if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+        if (typing) return;
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'a') {
+        if (typing) return;
+        e.preventDefault();
+        setSelectedClipIds(clipsRef.current.map((c) => c.id));
+        setSelectedCaptionId(null);
+        return;
+      }
+
+      if (!typing && (e.key === 'Delete' || e.key === 'Backspace')) {
+        if (selectedClipIdsRef.current.length > 0 || selectedCaptionId) {
+          e.preventDefault();
+          removeSelected();
+        }
+        return;
+      }
+
+      if (e.code !== 'Space' && e.key !== ' ') return;
+      if (typing) return;
+      e.preventDefault();
+      togglePlayWithReturn();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [togglePlayWithReturn, undo, redo, selectedCaptionId, removeSelected]);
+
+  const seekTimeline = useCallback(
+    (time: number) => {
+      setPlaying(false);
+      const next = clamp(time, 0, Math.max(totalDuration, 0));
+      playheadRef.current = next;
+      setPlayhead(next);
+    },
+    [totalDuration]
+  );
+
+  const timeFromClientX = useCallback(
+    (clientX: number) => {
+      const el = trackRef.current;
+      if (!el) return 0;
+      const rect = el.getBoundingClientRect();
+      return (clientX - rect.left - LANE_GUTTER_PX) / pixelsPerSecond(zoom);
+    },
+    [zoom]
+  );
+
+  const onPlayheadPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    draggingPlayheadRef.current = true;
+    setDraggingPlayhead(true);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    seekTimeline(timeFromClientX(e.clientX));
+  };
+
+  const onPlayheadPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingPlayheadRef.current) return;
+    seekTimeline(timeFromClientX(e.clientX));
+  };
+
+  const onPlayheadPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingPlayheadRef.current) return;
+    draggingPlayheadRef.current = false;
+    setDraggingPlayhead(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // already released
+    }
+  };
+
+  const exportSequence = async () => {
+    if (clips.length === 0) {
+      setError('Add clips to the timeline before exporting.');
+      return;
+    }
+    setExporting(true);
+    setError(null);
+    setPlaying(false);
+    videoRef.current?.pause();
+    audioRef.current?.pause();
+
+    let audioCtx: AudioContext | null = null;
+    try {
+      const clipsNow = clipsRef.current;
+      const total = timelineDuration(clipsNow);
+      if (total < 0.05) throw new Error('Timeline is too short to export.');
+
+      // Prefer a video asset for canvas size (vertical shorts when available)
+      const videoHitAsset =
+        assets.find((a) => a.kind === 'video') ||
+        assets.find((a) => a.id === clipsNow[0]?.assetId);
+      const w = videoHitAsset?.width || 1080;
+      const h = videoHitAsset?.height || 1920;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unsupported');
+
+      // Mix audio the same way as preview (Audio lane wins, mutes respected)
+      const audioBuffer = await renderTimelineAudioBuffer(
+        clipsNow,
+        assetMap,
+        mutedLanesRef.current
+      );
+
+      audioCtx = new AudioContext();
+      const dest = audioCtx.createMediaStreamDestination();
+      const bufferSource = audioCtx.createBufferSource();
+      bufferSource.buffer = audioBuffer;
+      bufferSource.connect(dest);
+
+      const canvasStream = canvas.captureStream(30);
+      const combined = new MediaStream([
+        ...canvasStream.getVideoTracks(),
+        ...dest.stream.getAudioTracks(),
+      ]);
+
+      const { mime, ext } = pickRecorderMime();
+      const recorder = new MediaRecorder(combined, {
+        mimeType: mime,
+        videoBitsPerSecond: 8_000_000,
+        audioBitsPerSecond: 192_000,
+      });
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size) chunks.push(e.data);
+      };
+      const done = new Promise<Blob>((resolve, reject) => {
+        recorder.onstop = () => resolve(new Blob(chunks, { type: mime }));
+        recorder.onerror = () => reject(new Error('Recording failed'));
+      });
+
+      const drawVideo = document.createElement('video');
+      drawVideo.muted = true;
+      drawVideo.playsInline = true;
+      let loadedAssetId: string | null = null;
+      let switchToken = 0;
+
+      const switchToVideo = (asset: MediaAsset, localTime: number) => {
+        const token = ++switchToken;
+        loadedAssetId = asset.id;
+        drawVideo.src = asset.url;
+        drawVideo.onloadeddata = () => {
+          if (token !== switchToken) return;
+          drawVideo.currentTime = Math.max(0, localTime);
+        };
+        drawVideo.onseeked = () => {
+          if (token !== switchToken) return;
+          void drawVideo.play().catch(() => undefined);
+        };
+        drawVideo.onerror = () => undefined;
+      };
+
+      const drawFrameAt = (timelineT: number) => {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, w, h);
+        const vHit = resolveVideoPlayhead(clipsNow, timelineT);
+        if (vHit) {
+          const asset = assetMap.get(vHit.clip.assetId);
+          if (asset?.kind === 'video') {
+            if (loadedAssetId !== asset.id) {
+              switchToVideo(asset, vHit.localTime);
+            } else if (Math.abs(drawVideo.currentTime - vHit.localTime) > 0.25) {
+              drawVideo.currentTime = Math.max(0, vHit.localTime);
+            } else if (drawVideo.paused) {
+              void drawVideo.play().catch(() => undefined);
+            }
+            const vw = drawVideo.videoWidth || 0;
+            const vh = drawVideo.videoHeight || 0;
+            if (vw > 0 && vh > 0) {
+              const scale = Math.min(w / vw, h / vh);
+              const dw = vw * scale;
+              const dh = vh * scale;
+              ctx.drawImage(drawVideo, (w - dw) / 2, (h - dh) / 2, dw, dh);
+            }
+          }
+        } else {
+          drawVideo.pause();
+          loadedAssetId = null;
+        }
+        const cap = captionAtTime(captionsRef.current, timelineT);
+        if (cap?.text.trim()) {
+          drawHookOverlay(ctx, w, h, {
+            text: cap.text,
+            font: hookFont,
+            textStyle: hookStyle,
+            fontSize: hookFontSize,
+            textY: hookTextY,
+          });
+        }
+      };
+
+      // Prime first video clip, then start audio + recorder together
+      const firstHit = resolveVideoPlayhead(clipsNow, 0);
+      if (firstHit) {
+        const firstAsset = assetMap.get(firstHit.clip.assetId);
+        if (firstAsset?.kind === 'video') {
+          await new Promise<void>((res, rej) => {
+            drawVideo.onloadeddata = () => res();
+            drawVideo.onerror = () =>
+              rej(new Error(`Failed to load ${firstAsset.name}`));
+            drawVideo.src = firstAsset.url;
+            loadedAssetId = firstAsset.id;
+          });
+          drawVideo.currentTime = Math.max(0, firstHit.localTime);
+          await new Promise<void>((res) => {
+            drawVideo.onseeked = () => res();
+          });
+        }
+      }
+      drawFrameAt(0);
+
+      recorder.start(100);
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      bufferSource.start(0);
+      void drawVideo.play().catch(() => undefined);
+      const startedAt = performance.now();
+
+      await new Promise<void>((resolve) => {
+        let stopped = false;
+        const finish = () => {
+          if (stopped) return;
+          stopped = true;
+          drawVideo.pause();
+          try {
+            bufferSource.stop();
+          } catch {
+            // already ended
+          }
+          if (recorder.state !== 'inactive') recorder.stop();
+          resolve();
+        };
+
+        bufferSource.onended = () => finish();
+
+        const step = () => {
+          if (stopped) return;
+          const t = (performance.now() - startedAt) / 1000;
+          if (t >= total - 0.02) {
+            drawFrameAt(Math.min(t, total));
+            finish();
+            return;
+          }
+          drawFrameAt(t);
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+
+        window.setTimeout(finish, Math.ceil(total * 1000) + 1500);
+      });
+
+      const blob = await done;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `dj-clipper-${Date.now()}.${ext}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      if (ext !== 'mp4') {
+        setError(
+          'Exported with audio. This browser saved WebM — Chrome/Edge usually export MP4.'
+        );
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      await audioCtx?.close().catch(() => undefined);
+      setExporting(false);
+    }
+  };
+
+  // Cleanup blob object URLs only
+  useEffect(() => {
+    return () => {
+      assetsRef.current.forEach((a) => {
+        if (a.revokeOnClear) URL.revokeObjectURL(a.url);
+      });
+    };
+  }, []);
+
+  const pps = pixelsPerSecond(zoom);
+  const contentWidth = Math.max(totalDuration * pps + 120, 480);
+  const trackWidth = LANE_GUTTER_PX + contentWidth;
+  const tickStep = timelineTickStep(pps);
+  const rulerTicks = buildTimelineTicks(totalDuration, tickStep);
+  const laneIndexes = Array.from({ length: laneCount }, (_, i) => laneCount - 1 - i); // top → bottom
+  const audioLaneIndexes = Array.from({ length: audioLaneCount }, (_, i) => i);
+  const timelineBodyHeight =
+    CAPTION_LANE_HEIGHT_PX +
+    laneCount * LANE_HEIGHT_PX +
+    AUDIO_SECTION_HEADER_PX +
+    audioLaneCount * LANE_HEIGHT_PX;
+
+  const laneTopPx = (lane: number) => {
+    if (isAudioLane(lane)) {
+      return (
+        CAPTION_LANE_HEIGHT_PX +
+        laneCount * LANE_HEIGHT_PX +
+        AUDIO_SECTION_HEADER_PX +
+        audioLaneIndex(lane) * LANE_HEIGHT_PX
+      );
+    }
+    return CAPTION_LANE_HEIGHT_PX + (laneCount - 1 - lane) * LANE_HEIGHT_PX;
+  };
+
+  const clipLayouts = clips.map((clip) => {
+    const dur = clipDuration(clip);
+    return {
+      clip,
+      left: LANE_GUTTER_PX + clip.start * pps,
+      width: Math.max(dur * pps, 4),
+      dur,
+    };
+  });
+
+  // Cut marks = unique clip edges (starts/ends) for orientation
+  const cutMarks = (() => {
+    const edges = new Map<number, string>();
+    clips.forEach((c) => {
+      edges.set(Number(c.start.toFixed(2)), 'In');
+      edges.set(Number(clipEnd(c).toFixed(2)), 'Out');
+    });
+    return [...edges.entries()]
+      .filter(([t]) => t > 0.05 && t < totalDuration - 0.05)
+      .sort((a, b) => a[0] - b[0])
+      .map(([time], i) => ({
+        time,
+        left: LANE_GUTTER_PX + time * pps,
+        label: `M${i + 1}`,
+      }));
+  })();
+
+  return (
+    <div className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-3 p-3 sm:p-4">
+      {error && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+          {error}
+        </div>
+      )}
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="video/*,audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) void importFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
+      <div className="flex flex-1 gap-3 min-h-0">
+        {/* Media bin */}
+        {mediaSidebarOpen ? (
+          <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-[#1e1e2d] bg-[#12121a] lg:w-[240px]">
+            <div className="flex items-center justify-between gap-2 border-b border-[#1e1e2d] px-3 py-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
+                <FolderOpen className="h-3.5 w-3.5 text-violet-400" />
+                Media
+                <span className="font-mono font-medium normal-case tracking-normal text-gray-500">
+                  ({assets.length})
+                </span>
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={importing}
+                  className="inline-flex items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-600/15 px-2 py-1 text-[10px] font-semibold text-violet-100 hover:bg-violet-600/25 transition disabled:opacity-50"
+                  title="Import videos or audio (mp3) into Media"
+                >
+                  <Upload className="h-3 w-3" />
+                  {importing ? 'Adding…' : 'Add'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMediaSidebarOpen(false)}
+                  className="rounded-lg border border-[#252538] p-1 text-gray-500 hover:border-violet-500/40 hover:text-violet-200 transition"
+                  title="Collapse media sidebar"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            <div
+              className="flex-1 overflow-y-auto p-2 space-y-1.5 min-h-[160px]"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (e.dataTransfer.files?.length) void importFiles(e.dataTransfer.files);
+              }}
+            >
+              {assets.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex h-36 w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#252538] text-center text-[11px] text-gray-500 hover:border-violet-500/40 hover:text-violet-200 transition"
+                >
+                  <Upload className="h-5 w-5 opacity-60" />
+                  <span>
+                    Drop video or mp3 here
+                    <br />
+                    or click <span className="text-violet-300">Add</span>
+                  </span>
+                </button>
+              ) : (
+                <>
+                  {assets.map((asset) => (
+                    <div
+                      key={asset.id}
+                      draggable
+                      onDragStart={(e) => {
+                        setDraggingAsset(true);
+                        e.dataTransfer.setData('application/x-dj-asset', `asset:${asset.id}`);
+                        e.dataTransfer.setData('text/plain', `asset:${asset.id}`);
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onDragEnd={() => {
+                        setDraggingAsset(false);
+                        setDropLane(null);
+                      }}
+                      className="group flex cursor-grab items-center gap-2 rounded-xl border border-[#252538] bg-[#181824] p-2 hover:border-violet-500/30 transition active:cursor-grabbing"
+                      title="Drag onto a timeline lane"
+                    >
+                      <div className="relative flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black pointer-events-none">
+                        {asset.kind === 'audio' ? (
+                          <Music className="h-5 w-5 text-emerald-400/80" />
+                        ) : (
+                          <video
+                            src={asset.url}
+                            muted
+                            preload="metadata"
+                            className="h-full w-full object-cover"
+                          />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[11px] font-medium text-gray-200">{asset.name}</p>
+                        <p className="font-mono text-[10px] text-gray-500">
+                          {formatTimecode(asset.duration)}
+                          {asset.kind === 'audio'
+                            ? ' · audio'
+                            : asset.width > 0
+                              ? ` · ${asset.width}×${asset.height}`
+                              : ''}
+                        </p>
+                        <p className="text-[9px] text-violet-300/80 mt-0.5">
+                          {asset.kind === 'audio'
+                            ? 'Drag to Audio (A) lane'
+                            : 'Drag to a V lane'}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={importing}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#252538] px-3 py-2.5 text-[11px] text-gray-500 hover:border-violet-500/40 hover:text-violet-200 transition disabled:opacity-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    Add more media
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="border-t border-[#1e1e2d] p-2">
+              <button
+                type="button"
+                onClick={() => void exportSequence()}
+                disabled={exporting || clips.length === 0}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#252538] bg-[#181824] px-2 py-2 text-[10px] font-semibold text-gray-400 hover:border-violet-500/30 hover:text-violet-200 transition disabled:opacity-40"
+                title="Export preview as MP4 (video + audio + captions)"
+              >
+                <Download className="h-3 w-3" />
+                {exporting ? 'Exporting…' : 'Export MP4'}
+              </button>
+            </div>
+          </aside>
+        ) : (
+          <aside className="flex w-11 shrink-0 flex-col items-center gap-2 rounded-2xl border border-[#1e1e2d] bg-[#12121a] py-2">
+            <button
+              type="button"
+              onClick={() => setMediaSidebarOpen(true)}
+              className="rounded-lg border border-[#252538] p-1.5 text-gray-400 hover:border-violet-500/40 hover:text-violet-200 transition"
+              title="Expand media sidebar"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMediaSidebarOpen(true)}
+              className="flex flex-col items-center gap-1 rounded-lg px-1 py-2 text-gray-500 hover:text-violet-200 transition"
+              title="Expand media sidebar"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-violet-400" />
+              <span className="font-mono text-[9px] text-gray-500">{assets.length}</span>
+            </button>
+            <div className="mt-auto flex flex-col items-center gap-1.5 px-1 pb-1">
+              <button
+                type="button"
+                onClick={() => void exportSequence()}
+                disabled={exporting || clips.length === 0}
+                className="rounded-lg border border-[#252538] p-1.5 text-gray-500 hover:border-violet-500/30 hover:text-violet-200 transition disabled:opacity-40"
+                title="Export MP4"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </aside>
+        )}
+
+        {/* Preview */}
+        <section className="flex min-w-0 flex-1 flex-col gap-3 min-h-0">
+          <div className="relative rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-3">
+            <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
+              <audio ref={audioRef} preload="auto" className="hidden" />
+              {clips.length === 0 ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-gray-500">
+                  <Film className="h-10 w-10 opacity-40" />
+                  <p className="text-sm">Add media to the timeline to preview</p>
+                </div>
+              ) : (
+                <>
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    className={`h-full w-full object-contain ${
+                      !activeAsset ? 'opacity-0' : ''
+                    }`}
+                  />
+                  {!activeAsset && activeAudioAsset ? (
+                    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0a0a12]">
+                      <Music className="h-12 w-12 text-emerald-400/80" />
+                      <p className="max-w-[80%] truncate text-sm text-gray-300">
+                        {activeAudioAsset.name}
+                      </p>
+                      <p className="text-[11px] uppercase tracking-wider text-emerald-500/70">
+                        Audio lane
+                      </p>
+                    </div>
+                  ) : null}
+                  {activeAsset && audioFromAudioLane && activeAudioAsset ? (
+                    <div className="pointer-events-none absolute bottom-2 right-2 z-10 max-w-[55%] truncate rounded-full border border-emerald-500/30 bg-black/70 px-2.5 py-1 text-[10px] text-emerald-200">
+                      ♪ {activeAudioAsset.name}
+                    </div>
+                  ) : null}
+                </>
+              )}
+              {activeCaption?.text.trim() ? (
+                <div
+                  className="pointer-events-none absolute inset-x-0 z-10 -translate-y-1/2 text-center"
+                  style={{
+                    top: `${hookTextY}%`,
+                    paddingLeft: hookPad,
+                    paddingRight: hookPad,
+                  }}
+                >
+                  <p
+                    className={`font-black uppercase tracking-wider preview-style-${hookStyle} font-${hookFont} break-words leading-tight`}
+                    style={{ fontSize: `${hookFontSize}px` }}
+                  >
+                    {activeCaption.text}
+                  </p>
+                </div>
+              ) : null}
+              <div className="absolute bottom-2 left-2 rounded-full bg-black/70 px-2.5 py-1 font-mono text-[11px] text-white border border-white/10">
+                {formatTimecode(playhead)} / {formatTimecode(totalDuration)}
+              </div>
+            </div>
+
+            {showCaptionPanel && (
+              <div className="mt-3 rounded-xl border border-[#252538] bg-[#181824] p-3 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
+                    <Type className="h-3.5 w-3.5 text-amber-300" />
+                    Caption
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowCaptionPanel(false)}
+                    className="rounded-md p-1 text-gray-500 hover:text-white transition"
+                    title="Hide caption settings"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {!selectedCaption ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs text-gray-500">
+                      Add a caption block on the Aa lane, or
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => addCaptionAtPlayhead()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/25 transition"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Add at playhead
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                        Text (only shows while the Aa block covers the playhead)
+                      </label>
+                      <input
+                        type="text"
+                        value={selectedCaption.text}
+                        onChange={(e) => updateSelectedCaptionText(e.target.value)}
+                        placeholder="THIS DROP HITS DIFFERENT"
+                        className="w-full rounded-xl border border-[#252538] bg-[#12121a] px-3 py-2 text-xs text-white uppercase focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <div>
+                        <label className="block text-[10px] font-medium text-gray-400 mb-1">
+                          Font
+                        </label>
+                        <select
+                          value={hookFont}
+                          onChange={(e) => setHookFont(e.target.value)}
+                          className="w-full rounded-lg border border-[#252538] bg-[#12121a] px-2 py-1.5 text-[11px] text-white focus:border-amber-500 focus:outline-none"
+                        >
+                          {OVERLAY_FONTS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-medium text-gray-400 mb-1">
+                          Style
+                        </label>
+                        <select
+                          value={hookStyle}
+                          onChange={(e) => setHookStyle(e.target.value)}
+                          className="w-full rounded-lg border border-[#252538] bg-[#12121a] px-2 py-1.5 text-[11px] text-white focus:border-amber-500 focus:outline-none"
+                        >
+                          {OVERLAY_STYLES.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <div className="mb-1 flex justify-between text-[10px] text-gray-400">
+                          <label htmlFor="editor-hook-size">Size</label>
+                          <span className="font-mono text-amber-200">{hookFontSize}px</span>
+                        </div>
+                        <input
+                          id="editor-hook-size"
+                          type="range"
+                          min={12}
+                          max={36}
+                          step={1}
+                          value={hookFontSize}
+                          onChange={(e) => setHookFontSize(Number(e.target.value))}
+                          className="hook-size-slider w-full"
+                        />
+                      </div>
+                      <div>
+                        <div className="mb-1 flex justify-between text-[10px] text-gray-400">
+                          <label htmlFor="editor-hook-y">Height</label>
+                          <span className="font-mono text-amber-200">{hookTextY}%</span>
+                        </div>
+                        <input
+                          id="editor-hook-y"
+                          type="range"
+                          min={15}
+                          max={85}
+                          step={1}
+                          value={hookTextY}
+                          onChange={(e) => setHookTextY(Number(e.target.value))}
+                          className="hook-size-slider w-full"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-gray-500">
+                      Drag the Aa block to place it · double-click then drag ends to set how long it shows
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Timeline */}
+          <div className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1e1e2d] px-3 py-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => seekTimeline(0)}
+                  className="rounded-lg border border-[#252538] bg-[#181824] p-1.5 text-gray-300 hover:text-white transition"
+                  title="Go to start"
+                >
+                  <SkipBack className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={togglePlayWithReturn}
+                  disabled={clips.length === 0}
+                  className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-violet-500 transition disabled:opacity-50"
+                  title="Space · play / stop & return"
+                >
+                  {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                  {playing ? 'Stop' : 'Play'}
+                </button>
+                <button
+                  type="button"
+                  onClick={splitAtPlayhead}
+                  disabled={!selectedClip && clips.length === 0}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-200 hover:border-violet-500/40 transition disabled:opacity-50"
+                  title="Split at playhead"
+                >
+                  <Scissors className="h-3 w-3" />
+                  Split
+                </button>
+                <button
+                  type="button"
+                  onClick={() => nudgeSelectedTime(-1)}
+                  disabled={selectedClipIds.length === 0}
+                  className="rounded-lg border border-[#252538] bg-[#181824] p-1.5 text-gray-300 hover:text-white transition disabled:opacity-40"
+                  title="Nudge selected earlier (−0.5s)"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => nudgeSelectedTime(1)}
+                  disabled={selectedClipIds.length === 0}
+                  className="rounded-lg border border-[#252538] bg-[#181824] p-1.5 text-gray-300 hover:text-white transition disabled:opacity-40"
+                  title="Nudge selected later (+0.5s)"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => moveSelectedLane(1)}
+                  disabled={selectedClipIds.length === 0}
+                  className="rounded-lg border border-[#252538] bg-[#181824] p-1.5 text-gray-300 hover:text-white transition disabled:opacity-40"
+                  title="Move selected up a lane"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => moveSelectedLane(-1)}
+                  disabled={selectedClipIds.length === 0}
+                  className="rounded-lg border border-[#252538] bg-[#181824] p-1.5 text-gray-300 hover:text-white transition disabled:opacity-40"
+                  title="Move selected down a lane"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={removeSelected}
+                  disabled={selectedClipIds.length === 0 && !selectedCaptionId}
+                  className="rounded-lg border border-red-500/30 bg-red-950/40 p-1.5 text-red-300 hover:bg-red-900/50 transition disabled:opacity-40"
+                  title="Delete selected (Del) · Undo Ctrl+Z"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+                <span className="mx-1 hidden h-4 w-px bg-[#252538] sm:block" aria-hidden />
+                <button
+                  type="button"
+                  onClick={() => setShowCaptionPanel((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
+                    showCaptionPanel
+                      ? 'border-amber-400/50 bg-amber-500/20 text-amber-100'
+                      : 'border-[#252538] bg-[#181824] text-gray-300 hover:text-white'
+                  }`}
+                  title="Show / hide caption settings"
+                >
+                  <Type className="h-3 w-3" />
+                  Caption
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addCaptionAtPlayhead()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/25 transition"
+                  title="Add caption at playhead"
+                >
+                  <Plus className="h-3 w-3" />
+                  Add caption
+                </button>
+                <button
+                  type="button"
+                  onClick={addLane}
+                  className="inline-flex items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-600/15 px-2 py-1 text-[10px] font-semibold text-violet-100 hover:bg-violet-600/25 transition"
+                  title="Add video lane"
+                >
+                  <Plus className="h-3 w-3" />
+                  Add V
+                </button>
+                <button
+                  type="button"
+                  onClick={addAudioLane}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-600/15 px-2 py-1 text-[10px] font-semibold text-emerald-100 hover:bg-emerald-600/25 transition"
+                  title="Add audio lane"
+                >
+                  <Plus className="h-3 w-3" />
+                  Add A
+                </button>
+                <button
+                  type="button"
+                  onClick={removeLane}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white transition"
+                  title="Remove active lane (V or A)"
+                >
+                  <Minus className="h-3 w-3" />
+                  Remove lane
+                </button>
+              </div>
+              <div className="flex items-center gap-3 text-[10px] text-gray-400">
+                <span>Zoom</span>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={3}
+                  step={0.1}
+                  value={zoom}
+                  onChange={(e) => setZoom(Number(e.target.value))}
+                  className="hook-size-slider w-24"
+                />
+              </div>
+            </div>
+            <div className="overflow-x-auto p-3">
+              <div
+                ref={trackRef}
+                className="relative select-none rounded-xl bg-[#0a0a0f] border border-[#1e1e2d] overflow-hidden"
+                style={{ width: trackWidth }}
+                onClick={(e) => {
+                  if (
+                    draggingPlayheadRef.current ||
+                    trimEdgeRef.current ||
+                    clipDragRef.current ||
+                    captionDragRef.current ||
+                    captionTrimRef.current
+                  ) {
+                    return;
+                  }
+                  setTrimmingClipId(null);
+                  setTrimmingCaptionId(null);
+                  seekTimeline(timeFromClientX(e.clientX));
+                }}
+              >
+                {/* Time ruler */}
+                <div className="relative h-7 border-b border-[#1e1e2d] bg-[#12121a]">
+                  <div
+                    className="absolute inset-y-0 left-0 flex items-center justify-center border-r border-[#1e1e2d] text-[9px] font-bold uppercase tracking-wider text-gray-500"
+                    style={{ width: LANE_GUTTER_PX }}
+                  >
+                    Time
+                  </div>
+                  {rulerTicks.map((t) => (
+                    <div
+                      key={`tick-${t}`}
+                      className="absolute top-0 bottom-0"
+                      style={{ left: LANE_GUTTER_PX + t * pps }}
+                    >
+                      <div className="h-full w-px bg-[#2a2a40]" />
+                      <span className="absolute top-1 left-1 font-mono text-[9px] text-gray-500">
+                        {formatRulerLabel(t)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Caption lane + video lanes */}
+                <div
+                  className="relative"
+                  style={{
+                    height: timelineBodyHeight,
+                  }}
+                >
+                  {/* Caption / text overlay lane */}
+                  <div
+                    className="absolute left-0 right-0 border-b border-amber-500/20 bg-amber-500/[0.04]"
+                    style={{ top: 0, height: CAPTION_LANE_HEIGHT_PX }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedCaptionId(null);
+                      seekTimeline(timeFromClientX(e.clientX));
+                    }}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      const t = Math.max(0, timeFromClientX(e.clientX));
+                      seekTimeline(t);
+                      addCaptionAtPlayhead(t);
+                    }}
+                  >
+                    <div
+                      className="absolute inset-y-0 left-0 z-[15] flex items-center justify-center border-r border-[#1e1e2d] bg-[#12121a] text-[10px] font-bold text-amber-300/80 pointer-events-none"
+                      style={{ width: LANE_GUTTER_PX }}
+                    >
+                      Aa
+                    </div>
+                    {rulerTicks.map((t) => (
+                      <div
+                        key={`grid-cap-${t}`}
+                        className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#14141c]"
+                        style={{ left: LANE_GUTTER_PX + t * pps }}
+                      />
+                    ))}
+                    {captions.length === 0 && (
+                      <p className="pointer-events-none absolute inset-y-0 left-[64px] right-2 flex items-center text-[10px] text-amber-200/40">
+                        Double-click to add caption · or use Add caption
+                      </p>
+                    )}
+                  </div>
+
+                  {captions.map((caption) => {
+                    const left = LANE_GUTTER_PX + caption.start * pps;
+                    const width = Math.max(caption.duration * pps, 4);
+                    const active = caption.id === selectedCaptionId;
+                    const cropping = trimmingCaptionId === caption.id;
+                    return (
+                      <div
+                        key={caption.id}
+                        role="button"
+                        tabIndex={0}
+                        onPointerDown={(e) => onCaptionPointerDown(e, caption)}
+                        onPointerMove={onCaptionPointerMove}
+                        onPointerUp={onCaptionPointerUp}
+                        onPointerCancel={onCaptionPointerUp}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedCaptionId(caption.id);
+                          setSelectedClipIds([]);
+                          setShowCaptionPanel(true);
+                          seekTimeline(caption.start);
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          setSelectedCaptionId(caption.id);
+                          setSelectedClipIds([]);
+                          setTrimmingCaptionId(caption.id);
+                          setShowCaptionPanel(true);
+                        }}
+                        className={`absolute rounded-md border text-left touch-none ${
+                          cropping
+                            ? 'border-amber-300 bg-amber-500/40 z-[16] cursor-default ring-1 ring-amber-300/50'
+                            : draggingCaptionId === caption.id
+                              ? 'border-amber-300 bg-amber-500/35 z-[20] cursor-grabbing'
+                              : active
+                                ? 'border-amber-400/80 bg-amber-500/30 z-[14] cursor-grab'
+                                : 'border-amber-500/35 bg-amber-500/20 z-[11] cursor-grab hover:border-amber-400/60'
+                        }`}
+                        style={{
+                          left,
+                          width,
+                          top: 6,
+                          height: CAPTION_LANE_HEIGHT_PX - 12,
+                        }}
+                        title={
+                          cropping
+                            ? 'Drag ends to set caption length · Esc to exit'
+                            : `${caption.text || 'Caption'} · click to edit · double-click to trim`
+                        }
+                      >
+                        <div className="flex h-full items-center overflow-hidden px-2 pointer-events-none">
+                          <p className="truncate text-[10px] font-semibold uppercase text-amber-50">
+                            {caption.text || 'Caption'}
+                          </p>
+                        </div>
+                        {cropping && (
+                          <>
+                            <div
+                              className={`absolute inset-y-0 left-0 z-20 w-2.5 cursor-ew-resize touch-none ${
+                                trimmingEdge === 'left'
+                                  ? 'bg-amber-300/60'
+                                  : 'bg-amber-300/30 hover:bg-amber-300/50'
+                              }`}
+                              onPointerDown={(e) =>
+                                onCaptionTrimPointerDown(e, caption, 'left')
+                              }
+                              onPointerMove={onCaptionTrimPointerMove}
+                              onPointerUp={onCaptionTrimPointerUp}
+                              onPointerCancel={onCaptionTrimPointerUp}
+                            />
+                            <div
+                              className={`absolute inset-y-0 right-0 z-20 w-2.5 cursor-ew-resize touch-none ${
+                                trimmingEdge === 'right'
+                                  ? 'bg-amber-300/60'
+                                  : 'bg-amber-300/30 hover:bg-amber-300/50'
+                              }`}
+                              onPointerDown={(e) =>
+                                onCaptionTrimPointerDown(e, caption, 'right')
+                              }
+                              onPointerMove={onCaptionTrimPointerMove}
+                              onPointerUp={onCaptionTrimPointerUp}
+                              onPointerCancel={onCaptionTrimPointerUp}
+                            />
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {laneIndexes.map((lane) => {
+                    const isDropTarget = dropLane === lane;
+                    const top = laneTopPx(lane);
+                    return (
+                      <div
+                        key={`lane-${lane}`}
+                        className={`absolute left-0 right-0 border-b border-[#1e1e2d] transition-colors ${
+                          isDropTarget
+                            ? 'bg-violet-600/25 ring-1 ring-inset ring-violet-400/50'
+                            : 'bg-transparent'
+                        }`}
+                        style={{ top, height: LANE_HEIGHT_PX }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveLane(lane);
+                          setSelectedCaptionId(null);
+                          setSelectedClipIds([]);
+                          seekTimeline(timeFromClientX(e.clientX));
+                        }}
+                        onDragOver={(e) => onLaneDragOver(e, lane)}
+                        onDragLeave={() => {
+                          setDropLane((current) => (current === lane ? null : current));
+                        }}
+                        onDrop={(e) => onLaneDrop(e, lane)}
+                      >
+                        <div
+                          className={`absolute inset-y-0 left-0 z-[15] flex flex-col items-center justify-center gap-0.5 border-r border-[#1e1e2d] text-[10px] font-bold ${
+                            isDropTarget
+                              ? 'bg-violet-600/40 text-violet-100'
+                              : mutedLanes.has(lane)
+                                ? 'bg-[#12121a] text-rose-400/80'
+                                : 'bg-[#12121a] text-gray-500'
+                          }`}
+                          style={{ width: LANE_GUTTER_PX }}
+                        >
+                          <span className="pointer-events-none leading-none">
+                            V{lane + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleLaneMute(lane);
+                            }}
+                            className={`rounded p-0.5 transition ${
+                              mutedLanes.has(lane)
+                                ? 'text-rose-400 hover:text-rose-300'
+                                : 'text-gray-500 hover:text-gray-300'
+                            }`}
+                            title={
+                              mutedLanes.has(lane)
+                                ? `Unmute lane V${lane + 1}`
+                                : `Mute lane V${lane + 1}`
+                            }
+                          >
+                            {mutedLanes.has(lane) ? (
+                              <VolumeX className="h-3 w-3" />
+                            ) : (
+                              <Volume2 className="h-3 w-3" />
+                            )}
+                          </button>
+                        </div>
+
+                        {rulerTicks.map((t) => (
+                          <div
+                            key={`grid-${lane}-${t}`}
+                            className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#14141c]"
+                            style={{ left: LANE_GUTTER_PX + t * pps }}
+                          />
+                        ))}
+                      </div>
+                    );
+                  })}
+
+                  {/* Audio section header + lanes */}
+                  <div
+                    className="absolute left-0 right-0 z-[12] flex items-center border-y border-emerald-500/25 bg-emerald-950/40"
+                    style={{
+                      top: CAPTION_LANE_HEIGHT_PX + laneCount * LANE_HEIGHT_PX,
+                      height: AUDIO_SECTION_HEADER_PX,
+                    }}
+                  >
+                    <div
+                      className="flex h-full items-center justify-center border-r border-emerald-500/20 text-[9px] font-bold uppercase tracking-wider text-emerald-300/90"
+                      style={{ width: LANE_GUTTER_PX }}
+                    >
+                      Audio
+                    </div>
+                    <p className="px-2 text-[9px] text-emerald-200/50">
+                      Drop mp3 here · plays over muted video audio
+                    </p>
+                  </div>
+
+                  {audioLaneIndexes.map((aIdx) => {
+                    const lane = toAudioLane(aIdx);
+                    const isDropTarget = dropLane === lane;
+                    const top = laneTopPx(lane);
+                    return (
+                      <div
+                        key={`audio-lane-${lane}`}
+                        className={`absolute left-0 right-0 border-b border-emerald-900/40 transition-colors ${
+                          isDropTarget
+                            ? 'bg-emerald-600/25 ring-1 ring-inset ring-emerald-400/50'
+                            : 'bg-emerald-950/20'
+                        }`}
+                        style={{ top, height: LANE_HEIGHT_PX }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveLane(lane);
+                          setSelectedCaptionId(null);
+                          setSelectedClipIds([]);
+                          seekTimeline(timeFromClientX(e.clientX));
+                        }}
+                        onDragOver={(e) => onLaneDragOver(e, lane)}
+                        onDragLeave={() => {
+                          setDropLane((current) => (current === lane ? null : current));
+                        }}
+                        onDrop={(e) => onLaneDrop(e, lane)}
+                      >
+                        <div
+                          className={`absolute inset-y-0 left-0 z-[15] flex flex-col items-center justify-center gap-0.5 border-r border-emerald-900/40 text-[10px] font-bold ${
+                            isDropTarget
+                              ? 'bg-emerald-600/40 text-emerald-50'
+                              : mutedLanes.has(lane)
+                                ? 'bg-[#0c1210] text-rose-400/80'
+                                : 'bg-[#0c1210] text-emerald-500/80'
+                          }`}
+                          style={{ width: LANE_GUTTER_PX }}
+                        >
+                          <span className="pointer-events-none leading-none">
+                            A{aIdx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleLaneMute(lane);
+                            }}
+                            className={`rounded p-0.5 transition ${
+                              mutedLanes.has(lane)
+                                ? 'text-rose-400 hover:text-rose-300'
+                                : 'text-emerald-600 hover:text-emerald-300'
+                            }`}
+                            title={
+                              mutedLanes.has(lane)
+                                ? `Unmute lane A${aIdx + 1}`
+                                : `Mute lane A${aIdx + 1}`
+                            }
+                          >
+                            {mutedLanes.has(lane) ? (
+                              <VolumeX className="h-3 w-3" />
+                            ) : (
+                              <Volume2 className="h-3 w-3" />
+                            )}
+                          </button>
+                        </div>
+                        {rulerTicks.map((t) => (
+                          <div
+                            key={`grid-a-${lane}-${t}`}
+                            className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#0f1612]"
+                            style={{ left: LANE_GUTTER_PX + t * pps }}
+                          />
+                        ))}
+                      </div>
+                    );
+                  })}
+
+                  {/* Milestones across all lanes */}
+                  {cutMarks.map((mark) => (
+                    <div
+                      key={`cut-${mark.time}`}
+                      className="pointer-events-none absolute top-0 bottom-0 z-10"
+                      style={{ left: mark.left }}
+                    >
+                      <div className="h-full w-px bg-amber-400/50" />
+                      <span className="absolute top-1 left-1 rounded bg-amber-500/15 px-1 py-0.5 text-[8px] font-bold uppercase tracking-wide text-amber-200/90 border border-amber-500/25">
+                        {mark.label}
+                      </span>
+                    </div>
+                  ))}
+
+                  {clipLayouts.map(({ clip, left, width, dur }) => {
+                    const asset = assetMap.get(clip.assetId);
+                    const active = selectedClipIds.includes(clip.id);
+                    const cropping = trimmingClipId === clip.id;
+                    const top = laneTopPx(clip.lane) + 8;
+                    const onAudioTrack = isAudioLane(clip.lane);
+                    return (
+                      <div
+                        key={clip.id}
+                        role="button"
+                        tabIndex={0}
+                        onPointerDown={(e) => onClipPointerDown(e, clip)}
+                        onPointerMove={onClipPointerMove}
+                        onPointerUp={onClipPointerUp}
+                        onPointerCancel={onClipPointerUp}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          // Selection handled on pointer down (supports Ctrl/Cmd multi-select)
+                          setActiveLane(clip.lane);
+                          if (!(e.ctrlKey || e.metaKey)) {
+                            seekTimeline(clip.start);
+                          }
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          setSelectedClipIds([clip.id]);
+                          setSelectedCaptionId(null);
+                          setActiveLane(clip.lane);
+                          setTrimmingClipId(clip.id);
+                          setError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedClipIds([clip.id]);
+                            setActiveLane(clip.lane);
+                            seekTimeline(clip.start);
+                          }
+                        }}
+                        className={`absolute rounded-lg border text-left touch-none ${
+                          draggingAsset ? 'pointer-events-none' : ''
+                        } ${
+                          cropping
+                            ? asset?.kind === 'audio'
+                              ? 'border-amber-400 bg-emerald-600/45 z-[14] cursor-default ring-1 ring-amber-400/40'
+                              : 'border-amber-400 bg-violet-600/50 z-[14] cursor-default ring-1 ring-amber-400/40'
+                            : draggingClipId === clip.id ||
+                                (draggingClipId != null && active)
+                              ? asset?.kind === 'audio'
+                                ? 'border-emerald-400 bg-emerald-600/45 z-[20] cursor-grabbing ring-1 ring-emerald-400/50'
+                                : 'border-violet-400 bg-violet-600/45 z-[20] cursor-grabbing ring-1 ring-violet-400/50'
+                              : active
+                                ? asset?.kind === 'audio'
+                                  ? 'border-emerald-400 bg-emerald-600/45 z-[12] cursor-grab ring-1 ring-emerald-300/30'
+                                  : 'border-violet-400 bg-violet-600/45 z-[12] cursor-grab ring-1 ring-violet-300/30'
+                                : asset?.kind === 'audio'
+                                  ? 'border-emerald-900/60 bg-emerald-950/40 hover:border-emerald-500/40 z-[8] cursor-grab'
+                                  : 'border-[#2a2a40] bg-[#1a1a28] hover:border-violet-500/40 z-[8] cursor-grab'
+                        }`}
+                        style={{
+                          left,
+                          width,
+                          top,
+                          height: LANE_HEIGHT_PX - 16,
+                        }}
+                        title={
+                          cropping
+                            ? 'Drag the amber ends to crop · Esc to exit'
+                            : `${asset?.name || 'Clip'} · Ctrl/Cmd+click to multi-select · double-click to crop`
+                        }
+                      >
+                        <div className="flex h-full flex-col justify-between overflow-hidden px-2.5 py-1 pointer-events-none">
+                          <div className="flex items-start justify-between gap-1">
+                            <p className="truncate text-[10px] font-semibold text-white flex items-center gap-1">
+                              {asset?.kind === 'audio' ? (
+                                <Music className="h-3 w-3 shrink-0 text-emerald-300" />
+                              ) : null}
+                              {asset?.name || 'Clip'}
+                            </p>
+                            <span
+                              className={`shrink-0 rounded bg-black/40 px-1 font-mono text-[9px] ${
+                                onAudioTrack ? 'text-emerald-200' : 'text-violet-200'
+                              }`}
+                            >
+                              {cropping
+                                ? 'CROP'
+                                : onAudioTrack
+                                  ? `A${audioLaneIndex(clip.lane) + 1}`
+                                  : `V${clip.lane + 1}`}
+                            </span>
+                          </div>
+                          <p className="font-mono text-[9px] text-gray-400">
+                            {formatTimecode(dur)}
+                            <span className="text-gray-600"> @ </span>
+                            {formatRulerLabel(clip.start)}
+                          </p>
+                        </div>
+
+                        {cropping && (
+                          <>
+                            {/* Left crop handle */}
+                            <div
+                              className={`absolute inset-y-0 left-0 z-20 w-3 cursor-ew-resize touch-none ${
+                                trimmingEdge === 'left' ? 'bg-amber-400/50' : 'bg-amber-400/25 hover:bg-amber-400/45'
+                              }`}
+                              onPointerDown={(e) =>
+                                onTrimHandlePointerDown(
+                                  e,
+                                  clip,
+                                  'left',
+                                  asset?.duration || clip.outPoint
+                                )
+                              }
+                              onPointerMove={onTrimHandlePointerMove}
+                              onPointerUp={onTrimHandlePointerUp}
+                              onPointerCancel={onTrimHandlePointerUp}
+                              title="Drag to crop start"
+                            >
+                              <div className="absolute inset-y-1 left-0.5 w-1 rounded-full bg-amber-300 shadow" />
+                            </div>
+                            {/* Right crop handle */}
+                            <div
+                              className={`absolute inset-y-0 right-0 z-20 w-3 cursor-ew-resize touch-none ${
+                                trimmingEdge === 'right' ? 'bg-amber-400/50' : 'bg-amber-400/25 hover:bg-amber-400/45'
+                              }`}
+                              onPointerDown={(e) =>
+                                onTrimHandlePointerDown(
+                                  e,
+                                  clip,
+                                  'right',
+                                  asset?.duration || clip.outPoint
+                                )
+                              }
+                              onPointerMove={onTrimHandlePointerMove}
+                              onPointerUp={onTrimHandlePointerUp}
+                              onPointerCancel={onTrimHandlePointerUp}
+                              title="Drag to crop end"
+                            >
+                              <div className="absolute inset-y-1 right-0.5 w-1 rounded-full bg-amber-300 shadow" />
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Draggable playhead spanning all lanes */}
+                  <div
+                    role="slider"
+                    aria-label="Playhead"
+                    aria-valuemin={0}
+                    aria-valuemax={Math.max(totalDuration, 0)}
+                    aria-valuenow={playhead}
+                    tabIndex={0}
+                    className="absolute top-0 bottom-0 z-30 cursor-ew-resize touch-none"
+                    style={{
+                      left: LANE_GUTTER_PX + playhead * pps,
+                      width: 16,
+                      marginLeft: -8,
+                    }}
+                    onPointerDown={onPlayheadPointerDown}
+                    onPointerMove={onPlayheadPointerMove}
+                    onPointerUp={onPlayheadPointerUp}
+                    onPointerCancel={onPlayheadPointerUp}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowLeft') {
+                        e.preventDefault();
+                        seekTimeline(playhead - (e.shiftKey ? 1 : 0.1));
+                      } else if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        seekTimeline(playhead + (e.shiftKey ? 1 : 0.1));
+                      }
+                    }}
+                  >
+                    <div className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-fuchsia-400" />
+                    <div
+                      className={`absolute top-0 left-1/2 -translate-x-1/2 rounded-sm bg-fuchsia-400 shadow-lg shadow-fuchsia-500/40 ${
+                        draggingPlayhead ? 'h-3 w-3' : 'h-2.5 w-2.5 rotate-45'
+                      }`}
+                    />
+                    <div className="absolute bottom-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-fuchsia-500/20 px-1 py-0.5 font-mono text-[9px] font-semibold text-fuchsia-100 border border-fuchsia-400/40">
+                      {formatTimecode(playhead)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

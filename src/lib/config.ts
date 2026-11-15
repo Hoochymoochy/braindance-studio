@@ -8,35 +8,10 @@ export function getPosterApiBaseUrl(): string {
   return url.replace(/\/+$/, '');
 }
 
+/** Download-only lifecycle: Ready when MP4 exists, otherwise Rendering. */
 export function deriveLifecycle(clip: Partial<Clip>): LifecycleStatus {
-  if (clip.posted) {
-    return 'posted';
-  }
-
-  const channels = clip.channels || [];
-  if (channels.length > 0) {
-    // If all defined channels failed
-    const allFailed = channels.every((c) => c.status === 'failed');
-    if (allFailed) return 'failed';
-
-    // If any channel is currently publishing
-    const anyPublishing = channels.some((c) => (c.status as string) === 'publishing');
-    if (anyPublishing) return 'publishing';
-
-    // If any channel succeeded
-    const anySuccess = channels.some((c) => c.status === 'success');
-    if (anySuccess) return 'posted';
-  }
-
-  // Future scheduled
-  if (clip.scheduled_at) {
-    const scheduledTime = new Date(clip.scheduled_at).getTime();
-    if (!isNaN(scheduledTime) && scheduledTime > Date.now()) {
-      return 'scheduled';
-    }
-  }
-
-  return 'queued';
+  if (clip.storage_url) return 'ready';
+  return 'rendering';
 }
 
 export function extractYoutubeId(url?: string | null): string | null {
@@ -171,11 +146,11 @@ export const OVERLAY_FONTS = [
 ] as const;
 
 export const OVERLAY_STYLES = [
-  { value: 'stroke', label: 'Viral Stroke (TikTok Outline)' },
-  { value: 'neon', label: 'Neon Rave (Cyan Glow)' },
+  { value: 'stroke', label: 'Stroke Outline' },
+  { value: 'neon', label: 'Neon Glow' },
   { value: 'yellow', label: 'Punchy Yellow' },
-  { value: 'box', label: 'Dark Blur Pill Box' },
-  { value: 'minimal', label: 'Minimal Typography' },
+  { value: 'box', label: 'Dark Blur Pill' },
+  { value: 'minimal', label: 'Minimal' },
 ] as const;
 
 const OVERLAY_FONT_VALUES = new Set<string>(OVERLAY_FONTS.map((f) => f.value));

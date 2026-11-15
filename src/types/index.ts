@@ -1,3 +1,4 @@
+/** Legacy platform labels kept for optional channel rows still in Supabase. */
 export type Platform = 'youtube' | 'instagram' | 'tiktok';
 
 export type PostStatus = 'pending' | 'processing' | 'success' | 'failed' | 'uncertain';
@@ -12,7 +13,8 @@ export type CandidateStatus =
   | 'queued'
   | 'failed';
 
-export type LifecycleStatus = 'scheduled' | 'queued' | 'publishing' | 'posted' | 'failed';
+/** UI lifecycle in download-only mode. */
+export type LifecycleStatus = 'ready' | 'rendering';
 
 export interface Channel {
   id: string;
@@ -45,6 +47,8 @@ export interface Clip {
   lifecycle?: LifecycleStatus;
   poster_file_exists?: boolean;
   video_url?: string | null;
+  download_url?: string | null;
+  ready?: boolean;
 }
 
 export interface SourceComment {
@@ -57,7 +61,7 @@ export interface SourceComment {
   comment_id?: string;
 }
 
-/** Timestamped / clustered comment moment from Manual Clip Studio scan. */
+/** Timestamped / clustered comment moment from Studio scan. */
 export interface StudioCommentMoment {
   rank: number;
   text: string;
@@ -95,22 +99,3 @@ export interface DiscoveryCandidate {
   created_at: string;
   updated_at: string;
 }
-
-export interface PlatformConnection {
-  connected: boolean;
-  label: string;
-  can_connect?: boolean;
-  detail?: string;
-  error?: string;
-}
-
-export interface ConnectionsState {
-  youtube: boolean;
-  instagram: boolean;
-  tiktok: boolean;
-  all_connected: boolean;
-  supabase_connected: boolean;
-  api_connected: boolean;
-  platforms?: Record<string, PlatformConnection>;
-}
-

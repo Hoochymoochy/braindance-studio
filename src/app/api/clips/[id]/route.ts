@@ -23,25 +23,58 @@ export async function GET(
     return NextResponse.json({ success: false, error: error?.message || 'Clip not found' }, { status: 404 });
   }
 
-  const posterUrl = getPosterApiBaseUrl();
   const channels = (row.channels as Channel[]) || [];
   const clipPartial: Partial<Clip> = {
     ...row,
     channels,
   };
-  const lifecycle = deriveLifecycle(clipPartial);
 
-  let video_url = null;
-  if (row.storage_url && posterUrl) {
-    const storageStr = String(row.storage_url);
-    video_url = storageStr.startsWith('http')
-      ? storageStr
-      : `${posterUrl}/${storageStr.replace(/^\/+/, '')}`;
+  // Prefer live renderer status (disk + in-memory fail/ready) over Supabase alone.
+  let backendReady = false;
+  let renderStatus: string | null = null;
+  let renderError: string | null = null;
+  const posterUrl = getPosterApiBaseUrl();
+  if (posterUrl) {
+    try {
+      const upstream = await fetch(`${posterUrl}/api/clips/${encodeURIComponent(id)}`, {
+        cache: 'no-store',
+      });
+      if (upstream.ok) {
+        const body = await upstream.json();
+        backendReady = Boolean(body.video_exists || body.ready);
+        renderStatus = (body.render_status as string) || null;
+        renderError = (body.render_error as string) || null;
+        if (backendReady && !row.storage_url) {
+          row.storage_url = body.storage_url || `clips/${id}/clip.mp4`;
+        }
+      }
+    } catch {
+      // non-fatal — fall back to Supabase fields
+    }
+  }
+
+  const lifecycle = deriveLifecycle(clipPartial);
+  const ready = Boolean(row.storage_url) || backendReady;
+
+  let video_url: string | null = null;
+  let download_url: string | null = null;
+  if (ready) {
+    video_url = `/api/clips/${id}/download?inline=1`;
+    download_url = `/api/clips/${id}/download`;
   }
 
   return NextResponse.json({
     success: true,
-    clip: { ...clipPartial, lifecycle, video_url },
+    clip: {
+      ...clipPartial,
+      storage_url: row.storage_url,
+      lifecycle: ready ? 'ready' : lifecycle,
+      video_url,
+      download_url,
+      ready,
+      render_status: renderStatus || (ready ? 'ready' : 'rendering'),
+      render_error: renderError,
+    },
   });
 }
 
@@ -98,10 +131,10 @@ export async function PATCH(
     updated_at: new Date().toISOString(),
   };
 
-  if ('posted' in body) updates.posted = Boolean(body.posted);
-  if ('scheduled_at' in body) updates.scheduled_at = body.scheduled_at;
+  // Download-only: allow metadata edits; ignore posting/schedule fields from older clients.
   if ('title' in body) updates.title = body.title;
   if ('caption' in body) updates.caption = body.caption;
+  if ('tags' in body) updates.tags = body.tags;
 
   const { data, error } = await supabase
     .from('clips')

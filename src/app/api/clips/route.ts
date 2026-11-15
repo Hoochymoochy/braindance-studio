@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServiceSupabase } from '@/lib/supabase';
-import { deriveLifecycle, extractYoutubeId, getPosterApiBaseUrl } from '@/lib/config';
-import { Clip, Channel, Platform } from '@/types';
+import {
+  deriveLifecycle,
+  extractYoutubeId,
+  getPosterApiBaseUrl,
+  normalizeYoutubeUrl,
+} from '@/lib/config';
+import { Clip, Channel } from '@/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,11 +34,8 @@ export async function GET() {
 
     const counts = {
       total: 0,
-      queued: 0,
-      scheduled: 0,
-      publishing: 0,
-      posted: 0,
-      failed: 0,
+      ready: 0,
+      rendering: 0,
     };
 
     const clips: Clip[] = (rawClips || []).map((row: Record<string, unknown>) => {
@@ -60,20 +62,31 @@ export async function GET() {
 
       const lifecycle = deriveLifecycle(clipPartial);
       counts.total += 1;
-      counts[lifecycle] = (counts[lifecycle] || 0) + 1;
+      if (lifecycle === 'ready') counts.ready += 1;
+      else counts.rendering += 1;
 
-      let video_url = null;
-      if (row.storage_url && posterUrl) {
-        const storageStr = String(row.storage_url);
-        video_url = storageStr.startsWith('http')
-          ? storageStr
-          : `${posterUrl}/${storageStr.replace(/^\/+/, '')}`;
+      const clipId = String(row.id);
+      let video_url: string | null = null;
+      let download_url: string | null = null;
+      if (row.storage_url) {
+        // Prefer Next proxy so the browser never needs direct poster access.
+        video_url = `/api/clips/${clipId}/download?inline=1`;
+        download_url = `/api/clips/${clipId}/download`;
+        // Fallback absolute poster URL when proxy is unavailable offline.
+        if (posterUrl) {
+          const storageStr = String(row.storage_url);
+          if (storageStr.startsWith('http')) {
+            video_url = storageStr;
+          }
+        }
       }
 
       return {
         ...clipPartial,
         lifecycle,
         video_url,
+        download_url,
+        ready: Boolean(row.storage_url),
       } as Clip;
     });
 
@@ -99,16 +112,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const {
-      url,
-      start,
-      end,
-      title,
-      caption,
-      tags,
-      platforms = ['youtube', 'instagram', 'tiktok'],
-      scheduled_at,
-    } = body;
+    const { url, start, end, title, caption, tags } = body;
 
     if (!url || !start || !end) {
       return NextResponse.json(
@@ -118,19 +122,20 @@ export async function POST(req: NextRequest) {
     }
 
     const videoId = extractYoutubeId(url);
+    const cleanUrl = normalizeYoutubeUrl(url);
 
-    // 1. Insert clip row
+    // Insert clip metadata only — no social channel rows (download-only mode).
     const { data: clip, error: clipError } = await supabase
       .from('clips')
       .insert({
-        youtube_url: url,
+        youtube_url: cleanUrl || url,
         youtube_video_id: videoId,
         title: title || null,
         start_time: start,
         end_time: end,
         caption: caption || null,
         tags: Array.isArray(tags) ? tags : null,
-        scheduled_at: scheduled_at || null,
+        scheduled_at: null,
         posted: false,
       })
       .select()
@@ -140,22 +145,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: clipError.message }, { status: 500 });
     }
 
-    // 2. Insert channel rows
-    const channelRows = (platforms as Platform[]).map((p) => ({
-      clip_id: clip.id,
-      platform: p,
-      status: 'pending',
-    }));
-
-    if (channelRows.length > 0) {
-      const { error: channelError } = await supabase.from('channels').insert(channelRows);
-      if (channelError) {
-        console.error('Failed to insert channel rows:', channelError);
-      }
-    }
-
     // Kick GPU render on the poster host → clips/{id}/clip.mp4
-    // (metadata alone is not enough; the worker needs a local video file)
     const posterUrl = getPosterApiBaseUrl();
     let renderStatus: string | null = null;
     if (posterUrl) {
@@ -181,16 +171,17 @@ export async function POST(req: NextRequest) {
       success: true,
       clip: {
         ...clip,
-        channels: channelRows,
-        platforms: Array.isArray(platforms) ? platforms : null,
+        channels: [],
+        platforms: [],
+        download_url: `/api/clips/${clip.id}/download`,
       },
       render_status: renderStatus,
       message:
         renderStatus === 'rendering' || renderStatus === 'ready'
-          ? 'Clip queued — rendering video on the poster backend.'
+          ? 'Rendering your clip — download will be ready shortly.'
           : posterUrl
-            ? 'Clip queued in Supabase, but poster render did not start. Check CLIP_API_BASE_URL / backend logs.'
-            : 'Clip queued in Supabase only (CLIP_API_BASE_URL not set — no local video will be rendered).',
+            ? 'Clip saved, but render did not start. Check CLIP_API_BASE_URL / backend logs.'
+            : 'Clip saved in Supabase only (CLIP_API_BASE_URL not set — nothing to render).',
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

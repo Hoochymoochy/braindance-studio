@@ -56,7 +56,7 @@ export async function GET() {
       .from('discovery_candidates')
       .select('*')
       .eq('status', 'awaiting_review')
-      .order('created_at', { ascending: true })
+      .order('created_at', { ascending: false })
       .limit(50);
 
     if (error) {
