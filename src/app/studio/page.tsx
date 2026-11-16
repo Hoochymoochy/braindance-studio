@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Sparkles,
   Clock,
@@ -13,15 +14,18 @@ import {
   Flame,
   Loader2,
   Search,
+  FolderPlus,
 } from 'lucide-react';
 import {
   parseTimeToSeconds,
   extractYoutubeId,
   youtubeEmbedUrl,
 } from '@/lib/config';
+import { createProject } from '@/lib/projects';
 import type { StudioCommentMoment } from '@/types';
 
 export default function StudioPage() {
+  const router = useRouter();
   const [url, setUrl] = useState('');
   const [start, setStart] = useState('00:00:00');
   const [end, setEnd] = useState('00:00:30');
@@ -35,6 +39,7 @@ export default function StudioPage() {
     'idle'
   );
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [openingProject, setOpeningProject] = useState(false);
 
   const [moments, setMoments] = useState<StudioCommentMoment[]>([]);
   const [momentsMessage, setMomentsMessage] = useState<string | null>(null);
@@ -141,6 +146,83 @@ export default function StudioPage() {
     setSuccessMessage(null);
   };
 
+  const selectedMoment =
+    selectedRank != null
+      ? moments.find((m) => m.rank === selectedRank) ?? null
+      : null;
+
+  const handleOpenAsProject = async () => {
+    if (!renderClipId || renderPhase !== 'ready') return;
+    setOpeningProject(true);
+    setErrorMessage(null);
+    try {
+      let description = '';
+      let hookText = '';
+      const commentText = selectedMoment?.text?.trim() || '';
+      const extras = (selectedMoment?.comments || [])
+        .map((c) => c.text)
+        .filter(Boolean)
+        .slice(0, 6);
+
+      if (commentText || url.trim()) {
+        try {
+          const capRes = await fetch('/api/studio/caption', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              comment_text: commentText,
+              video_title: '',
+              entry_timestamp: start,
+              extra_comments: extras,
+            }),
+          });
+          const capData = await capRes.json();
+          if (capRes.ok && capData.caption) {
+            description = String(capData.caption);
+            hookText = String(capData.hook_overlay || '').trim();
+          }
+        } catch {
+          // Caption generation is optional; still create the project folder.
+        }
+      }
+
+      if (description) {
+        await fetch(`/api/clips/${encodeURIComponent(renderClipId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ caption: description }),
+        }).catch(() => undefined);
+      }
+
+      const projectName = `Clip ${start}–${end}`;
+      const project = await createProject({
+        name: projectName,
+        description,
+        source_clip_id: renderClipId,
+        asset_name: `clip-${renderClipId}.mp4`,
+        timeline: hookText
+          ? {
+              captions: [
+                {
+                  id: `cap_${Date.now().toString(36)}`,
+                  text: hookText,
+                  start: 0,
+                  duration: 3,
+                },
+              ],
+            }
+          : undefined,
+      });
+
+      setSuccessMessage('Project folder created — opening Editor…');
+      router.push(`/editor?projectId=${encodeURIComponent(project.id)}`);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to create project');
+    } finally {
+      setOpeningProject(false);
+    }
+  };
+
   useEffect(() => {
     if (!renderClipId || renderPhase !== 'rendering') return;
 
@@ -159,7 +241,7 @@ export default function StudioPage() {
           setRenderPhase('ready');
           setDownloadUrl(clip.download_url || `/api/clips/${renderClipId}/download`);
           setSuccessMessage(
-            'Clip ready — plain MP4 (no baked hook). Download, then add text in the Editor.'
+            'Clip ready — download the MP4, or open it as a project folder (saves description + media).'
           );
           return;
         }
@@ -258,7 +340,7 @@ export default function StudioPage() {
         setRenderPhase('ready');
         setDownloadUrl(`/api/clips/${clipId}/download`);
         setSuccessMessage(
-          'Clip ready — plain MP4 (no baked hook). Download, then add text in the Editor.'
+          'Clip ready — download the MP4, or open it as a project folder (saves description + media).'
         );
       } else if (data.render_status === 'rendering') {
         setRenderPhase('rendering');
@@ -436,14 +518,33 @@ export default function StudioPage() {
           )}
 
           {renderPhase === 'ready' && downloadUrl && (
-            <a
-              href={downloadUrl}
-              download
-              className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 py-3.5 text-sm font-bold text-white shadow-xl shadow-emerald-600/30 hover:from-emerald-500 hover:to-teal-500 transition"
-            >
-              <Download className="h-4 w-4" />
-              <span>Download Clip MP4</span>
-            </a>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => void handleOpenAsProject()}
+                disabled={openingProject}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 py-3.5 text-sm font-bold text-white shadow-xl shadow-violet-600/30 hover:from-violet-500 hover:to-fuchsia-500 transition disabled:opacity-50"
+              >
+                {openingProject ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <FolderPlus className="h-4 w-4" />
+                )}
+                <span>
+                  {openingProject
+                    ? 'Creating project…'
+                    : 'Open as Project Folder'}
+                </span>
+              </button>
+              <a
+                href={downloadUrl}
+                download
+                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-600/15 py-3 text-sm font-bold text-emerald-100 hover:bg-emerald-600/25 transition"
+              >
+                <Download className="h-4 w-4" />
+                <span>Download Clip MP4</span>
+              </a>
+            </div>
           )}
 
           <button
@@ -511,7 +612,7 @@ export default function StudioPage() {
                 </span>
               </div>
               <p className="pt-1 text-[10px] text-gray-500 border-t border-[#252538]">
-                Text overlays live in the Editor after you download.
+                Open as Project saves a description and a folder you can reopen in the Editor later.
               </p>
             </div>
           </div>

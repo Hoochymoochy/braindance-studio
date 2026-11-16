@@ -1,0 +1,193 @@
+import type {
+  EditorProject,
+  EditorProjectSummary,
+  ProjectAssetMeta,
+  ProjectTimeline,
+} from '@/types/project';
+import { projectAssetUrl } from '@/types/project';
+import type { MediaAsset } from '@/lib/editor';
+
+export { projectAssetUrl };
+
+export async function listProjects(): Promise<EditorProjectSummary[]> {
+  const res = await fetch('/api/projects', { cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || 'Failed to list projects');
+  }
+  return (data.projects || []) as EditorProjectSummary[];
+}
+
+export async function getProject(id: string): Promise<EditorProject> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
+    cache: 'no-store',
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success || !data.project) {
+    throw new Error(data.error || 'Failed to load project');
+  }
+  return data.project as EditorProject;
+}
+
+export async function createProject(body: {
+  name?: string;
+  description?: string;
+  source_clip_id?: string;
+  asset_name?: string;
+  timeline?: Partial<ProjectTimeline>;
+}): Promise<EditorProject> {
+  const res = await fetch('/api/projects', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success || !data.project) {
+    throw new Error(data.error || 'Failed to create project');
+  }
+  return data.project as EditorProject;
+}
+
+export async function updateProject(
+  id: string,
+  patch: {
+    name?: string;
+    description?: string;
+    timeline?: ProjectTimeline;
+    assets?: ProjectAssetMeta[];
+  }
+): Promise<EditorProject> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success || !data.project) {
+    throw new Error(data.error || 'Failed to save project');
+  }
+  return data.project as EditorProject;
+}
+
+export async function deleteProject(id: string): Promise<void> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) {
+    throw new Error(data.error || 'Failed to delete project');
+  }
+}
+
+export async function uploadProjectAsset(
+  projectId: string,
+  file: Blob,
+  meta: {
+    filename: string;
+    name?: string;
+    duration?: number;
+    width?: number;
+    height?: number;
+  }
+): Promise<ProjectAssetMeta> {
+  const form = new FormData();
+  form.append('file', file, meta.filename);
+  if (meta.name) form.append('name', meta.name);
+  if (meta.duration != null) form.append('duration', String(meta.duration));
+  if (meta.width != null) form.append('width', String(meta.width));
+  if (meta.height != null) form.append('height', String(meta.height));
+
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/assets`,
+    { method: 'POST', body: form }
+  );
+  const data = await res.json();
+  if (!res.ok || !data.success || !data.asset) {
+    throw new Error(data.error || 'Failed to upload asset');
+  }
+  return data.asset as ProjectAssetMeta;
+}
+
+export async function deleteProjectAsset(
+  projectId: string,
+  assetId: string
+): Promise<void> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}`,
+    { method: 'DELETE' }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) {
+    throw new Error(data.error || 'Failed to delete asset');
+  }
+}
+
+export function mediaAssetsFromProject(
+  project: EditorProject
+): MediaAsset[] {
+  return (project.assets || []).map((a) => ({
+    id: a.id,
+    name: a.name,
+    url: projectAssetUrl(project.id, a.id),
+    duration: Number(a.duration) || 0,
+    width: Number(a.width) || 0,
+    height: Number(a.height) || 0,
+    kind: a.kind === 'audio' ? 'audio' : 'video',
+    revokeOnClear: false,
+  }));
+}
+
+/** Persist blob: assets to the project folder; rewrite ids/urls. */
+export async function persistBlobAssets(
+  projectId: string,
+  assets: MediaAsset[]
+): Promise<{ assets: MediaAsset[]; idMap: Record<string, string> }> {
+  const idMap: Record<string, string> = {};
+  const next: MediaAsset[] = [];
+
+  for (const asset of assets) {
+    const isBlob = asset.url.startsWith('blob:');
+    const alreadyOnProject =
+      asset.url.includes(`/api/projects/${encodeURIComponent(projectId)}/assets/`) ||
+      asset.url.includes(`/api/projects/${projectId}/assets/`);
+
+    if (!isBlob || alreadyOnProject) {
+      next.push(asset);
+      continue;
+    }
+
+    const blob = await fetch(asset.url).then((r) => r.blob());
+    const ext =
+      asset.kind === 'audio'
+        ? asset.name.match(/\.[a-z0-9]+$/i)?.[0] || '.mp3'
+        : asset.name.match(/\.[a-z0-9]+$/i)?.[0] || '.mp4';
+    const filename = asset.name.includes('.') ? asset.name : `${asset.name}${ext}`;
+    const uploaded = await uploadProjectAsset(projectId, blob, {
+      filename,
+      name: asset.name,
+      duration: asset.duration,
+      width: asset.width,
+      height: asset.height,
+    });
+    idMap[asset.id] = uploaded.id;
+    if (asset.revokeOnClear) {
+      try {
+        URL.revokeObjectURL(asset.url);
+      } catch {
+        // ignore
+      }
+    }
+    next.push({
+      id: uploaded.id,
+      name: uploaded.name,
+      url: projectAssetUrl(projectId, uploaded.id),
+      duration: uploaded.duration || asset.duration,
+      width: uploaded.width || asset.width,
+      height: uploaded.height || asset.height,
+      kind: uploaded.kind === 'audio' ? 'audio' : 'video',
+      revokeOnClear: false,
+    });
+  }
+
+  return { assets: next, idMap };
+}

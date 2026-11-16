@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Film,
   FolderOpen,
+  FolderPlus,
   Pause,
   Play,
   Scissors,
@@ -22,6 +23,8 @@ import {
   Music,
   Volume2,
   VolumeX,
+  Save,
+  Pencil,
 } from 'lucide-react';
 import {
   pickRecorderMime,
@@ -67,6 +70,19 @@ import {
   type PendingEditorImport,
 } from '@/lib/editorImport';
 import {
+  createProject,
+  deleteProject,
+  deleteProjectAsset,
+  getProject,
+  listProjects,
+  mediaAssetsFromProject,
+  persistBlobAssets,
+  updateProject,
+  uploadProjectAsset,
+  projectAssetUrl,
+} from '@/lib/projects';
+import type { EditorProjectSummary } from '@/types/project';
+import {
   DEFAULT_OVERLAY_FONT,
   DEFAULT_OVERLAY_FONT_SIZE,
   DEFAULT_OVERLAY_STYLE,
@@ -111,6 +127,17 @@ export default function EditorPage() {
   const [hookTextY, setHookTextY] = useState(DEFAULT_OVERLAY_TEXT_Y);
   const [hookReady, setHookReady] = useState(false);
   const hookPad = Math.max(8, Math.round(40 - hookFontSize * 0.7));
+
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [projectName, setProjectName] = useState('Untitled project');
+  const [projectDescription, setProjectDescription] = useState('');
+  const [projectList, setProjectList] = useState<EditorProjectSummary[]>([]);
+  const [showProjectsPanel, setShowProjectsPanel] = useState(false);
+  const [showDescriptionPanel, setShowDescriptionPanel] = useState(false);
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectStatus, setProjectStatus] = useState<string | null>(null);
+  const projectIdRef = useRef<string | null>(null);
+  const projectHydratedRef = useRef(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -177,6 +204,10 @@ export default function EditorPage() {
   useEffect(() => {
     captionsRef.current = captions;
   }, [captions]);
+
+  useEffect(() => {
+    projectIdRef.current = projectId;
+  }, [projectId]);
   useEffect(() => {
     assetsRef.current = assets;
   }, [assets]);
@@ -292,15 +323,281 @@ export default function EditorPage() {
     }
   }, [recordHistory]);
 
-  // Auto-import clips handed over from YouTube Clip studio
+  const refreshProjectList = useCallback(async () => {
+    try {
+      const projects = await listProjects();
+      setProjectList(projects);
+    } catch {
+      // Poster may be offline; keep existing list
+    }
+  }, []);
+
+  const hydrateProject = useCallback(
+    async (id: string) => {
+      setProjectBusy(true);
+      setError(null);
+      setProjectStatus('Loading project…');
+      try {
+        const project = await getProject(id);
+        let media = mediaAssetsFromProject(project);
+
+        // Probe durations for assets that were copied without metadata
+        const probed: MediaAsset[] = [];
+        for (const asset of media) {
+          if (asset.duration > 0.05) {
+            probed.push(asset);
+            continue;
+          }
+          try {
+            const meta = await loadVideoMetaFromUrl(asset.url, asset.name);
+            probed.push({
+              ...asset,
+              duration: meta.duration || asset.duration,
+              width: meta.width || asset.width,
+              height: meta.height || asset.height,
+              kind: meta.kind || asset.kind,
+              revokeOnClear: false,
+            });
+          } catch {
+            probed.push(asset);
+          }
+        }
+        media = probed;
+
+        const tl = project.timeline || {
+          laneCount: 2,
+          audioLaneCount: 1,
+          clips: [],
+          captions: [],
+        };
+        let nextClips = Array.isArray(tl.clips) ? tl.clips.map((c) => ({ ...c })) : [];
+        const nextCaptions = Array.isArray(tl.captions)
+          ? tl.captions.map((c) => ({ ...c }))
+          : [];
+
+        // Fresh project from Studio: place first video on the timeline
+        if (nextClips.length === 0 && media.length > 0) {
+          const first = media[0];
+          const dur = first.duration || 1;
+          nextClips = [
+            {
+              id: uid('clip'),
+              assetId: first.id,
+              inPoint: 0,
+              outPoint: dur,
+              lane: first.kind === 'audio' ? toAudioLane(0) : 0,
+              start: 0,
+            },
+          ];
+        } else {
+          // Clamp outPoints to known durations
+          const durById = new Map(media.map((a) => [a.id, a.duration]));
+          nextClips = nextClips.map((c) => {
+            const maxDur = durById.get(c.assetId);
+            if (!maxDur || maxDur <= 0) return c;
+            const outPoint = Math.min(c.outPoint, maxDur);
+            const inPoint = Math.min(c.inPoint, Math.max(0, outPoint - 0.05));
+            return { ...c, inPoint, outPoint };
+          });
+        }
+
+        setProjectId(project.id);
+        setProjectName(project.name || 'Untitled project');
+        setProjectDescription(project.description || '');
+        setAssets(media);
+        setClips(nextClips);
+        setCaptions(nextCaptions);
+        setLaneCount(Math.max(1, Number(tl.laneCount) || 2));
+        setAudioLaneCount(Math.max(1, Number(tl.audioLaneCount) || 1));
+        setSelectedClipIds([]);
+        setSelectedCaptionId(null);
+        setPlayhead(0);
+        setPlaying(false);
+        pastRef.current = [];
+        futureRef.current = [];
+
+        if (tl.hookFont) setHookFont(String(tl.hookFont));
+        if (tl.hookStyle) setHookStyle(String(tl.hookStyle));
+        if (tl.hookFontSize != null) setHookFontSize(Number(tl.hookFontSize));
+        if (tl.hookTextY != null) setHookTextY(Number(tl.hookTextY));
+
+        setProjectStatus(`Loaded “${project.name || 'project'}”`);
+        window.history.replaceState({}, '', `/editor?projectId=${encodeURIComponent(project.id)}`);
+        await refreshProjectList();
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Failed to load project');
+        setProjectStatus(null);
+      } finally {
+        setProjectBusy(false);
+      }
+    },
+    [refreshProjectList]
+  );
+
+  const saveCurrentProject = useCallback(async () => {
+    setProjectBusy(true);
+    setError(null);
+    setProjectStatus('Saving…');
+    try {
+      let id = projectIdRef.current;
+      if (!id) {
+        const created = await createProject({
+          name: projectName.trim() || 'Untitled project',
+          description: projectDescription,
+        });
+        id = created.id;
+        setProjectId(id);
+      }
+
+      const { assets: persisted, idMap } = await persistBlobAssets(
+        id,
+        assetsRef.current
+      );
+      const remap = (assetId: string) => idMap[assetId] || assetId;
+      const remappedClips = clipsRef.current.map((c) => ({
+        ...c,
+        assetId: remap(c.assetId),
+      }));
+
+      setAssets(persisted);
+      setClips(remappedClips);
+      assetsRef.current = persisted;
+      clipsRef.current = remappedClips;
+
+      const saved = await updateProject(id, {
+        name: projectName.trim() || 'Untitled project',
+        description: projectDescription,
+        timeline: {
+          laneCount,
+          audioLaneCount,
+          clips: remappedClips,
+          captions: captionsRef.current,
+          hookFont,
+          hookStyle,
+          hookFontSize,
+          hookTextY,
+        },
+        assets: persisted.map((a) => ({
+          id: a.id,
+          name: a.name,
+          kind: a.kind,
+          filename: '',
+          duration: a.duration,
+          width: a.width,
+          height: a.height,
+        })),
+      });
+
+      setProjectName(saved.name);
+      setProjectDescription(saved.description || '');
+      setProjectStatus('Saved');
+      window.history.replaceState({}, '', `/editor?projectId=${encodeURIComponent(id)}`);
+      await refreshProjectList();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save project');
+      setProjectStatus(null);
+    } finally {
+      setProjectBusy(false);
+    }
+  }, [
+    projectName,
+    projectDescription,
+    laneCount,
+    audioLaneCount,
+    hookFont,
+    hookStyle,
+    hookFontSize,
+    hookTextY,
+    refreshProjectList,
+  ]);
+
+  const startNewProject = useCallback(async () => {
+    setProjectBusy(true);
+    setError(null);
+    try {
+      const created = await createProject({
+        name: 'Untitled project',
+        description: '',
+      });
+      setAssets((prev) => {
+        prev.forEach((a) => {
+          if (a.revokeOnClear) {
+            try {
+              URL.revokeObjectURL(a.url);
+            } catch {
+              // ignore
+            }
+          }
+        });
+        return [];
+      });
+      setClips([]);
+      setCaptions([]);
+      setSelectedClipIds([]);
+      setSelectedCaptionId(null);
+      setPlayhead(0);
+      setPlaying(false);
+      pastRef.current = [];
+      futureRef.current = [];
+      setProjectId(created.id);
+      setProjectName(created.name);
+      setProjectDescription('');
+      setProjectStatus('New project folder created');
+      window.history.replaceState(
+        {},
+        '',
+        `/editor?projectId=${encodeURIComponent(created.id)}`
+      );
+      await refreshProjectList();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to create project');
+    } finally {
+      setProjectBusy(false);
+    }
+  }, [refreshProjectList]);
+
+  const removeProject = useCallback(
+    async (id: string) => {
+      if (!window.confirm('Delete this project folder and its media?')) return;
+      setProjectBusy(true);
+      try {
+        await deleteProject(id);
+        if (projectIdRef.current === id) {
+          setProjectId(null);
+          setProjectName('Untitled project');
+          setProjectDescription('');
+          setAssets([]);
+          setClips([]);
+          setCaptions([]);
+          window.history.replaceState({}, '', '/editor');
+        }
+        setProjectStatus('Project deleted');
+        await refreshProjectList();
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Failed to delete project');
+      } finally {
+        setProjectBusy(false);
+      }
+    },
+    [refreshProjectList]
+  );
+
+  // Auto-import clips / open project from URL
   useEffect(() => {
     if (studioImportDoneRef.current) return;
     studioImportDoneRef.current = true;
 
     const pending = takeEditorImports();
     const params = new URLSearchParams(window.location.search);
+    const openProjectId = params.get('projectId');
     const clipId = params.get('clipId');
     const nameParam = params.get('name');
+
+    if (openProjectId) {
+      projectHydratedRef.current = true;
+      void hydrateProject(openProjectId);
+      return;
+    }
 
     const items = [...pending];
     if (clipId) {
@@ -313,6 +610,8 @@ export default function EditorPage() {
       }
     }
 
+    void refreshProjectList();
+
     if (items.length === 0) return;
 
     void ingestPending(items, true).then(() => {
@@ -320,7 +619,7 @@ export default function EditorPage() {
         window.history.replaceState({}, '', '/editor');
       }
     });
-  }, [ingestPending]);
+  }, [ingestPending, hydrateProject, refreshProjectList]);
 
   const totalDuration = useMemo(() => timelineDuration(clips), [clips]);
   const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
@@ -539,11 +838,42 @@ export default function EditorPage() {
     setError(null);
     try {
       const loaded: MediaAsset[] = [];
+      const openId = projectIdRef.current;
       for (const file of list) {
         const meta = await loadMediaMeta(file);
-        loaded.push({ id: uid('asset'), ...meta });
+        if (openId) {
+          const uploaded = await uploadProjectAsset(openId, file, {
+            filename: file.name,
+            name: file.name,
+            duration: meta.duration,
+            width: meta.width,
+            height: meta.height,
+          });
+          if (meta.revokeOnClear && meta.url.startsWith('blob:')) {
+            try {
+              URL.revokeObjectURL(meta.url);
+            } catch {
+              // ignore
+            }
+          }
+          loaded.push({
+            id: uploaded.id,
+            name: uploaded.name,
+            url: projectAssetUrl(openId, uploaded.id),
+            duration: uploaded.duration || meta.duration,
+            width: uploaded.width || meta.width,
+            height: uploaded.height || meta.height,
+            kind: uploaded.kind === 'audio' ? 'audio' : meta.kind,
+            revokeOnClear: false,
+          });
+        } else {
+          loaded.push({ id: uid('asset'), ...meta });
+        }
       }
       setAssets((prev) => [...prev, ...loaded]);
+      if (openId) {
+        setProjectStatus(`Added ${loaded.length} file(s) to project folder`);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Import failed');
     } finally {
@@ -1589,11 +1919,188 @@ export default function EditorPage() {
       }));
   })();
 
+  const removeMediaAsset = async (assetId: string) => {
+    const openId = projectIdRef.current;
+    if (openId) {
+      try {
+        await deleteProjectAsset(openId, assetId);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Failed to delete asset');
+        return;
+      }
+    }
+    setAssets((prev) => {
+      const target = prev.find((a) => a.id === assetId);
+      if (target?.revokeOnClear) {
+        try {
+          URL.revokeObjectURL(target.url);
+        } catch {
+          // ignore
+        }
+      }
+      return prev.filter((a) => a.id !== assetId);
+    });
+    recordHistory();
+    setClips((prev) => prev.filter((c) => c.assetId !== assetId));
+    setSelectedClipIds((ids) =>
+      ids.filter((id) => {
+        const clip = clipsRef.current.find((c) => c.id === id);
+        return clip && clip.assetId !== assetId;
+      })
+    );
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-3 p-3 sm:p-4">
       {error && (
         <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
           {error}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#1e1e2d] bg-[#12121a] px-3 py-2">
+        <FolderOpen className="h-4 w-4 shrink-0 text-violet-400" />
+        <input
+          type="text"
+          value={projectName}
+          onChange={(e) => setProjectName(e.target.value)}
+          placeholder="Project name"
+          className="min-w-[140px] flex-1 rounded-lg border border-[#252538] bg-[#181824] px-2.5 py-1.5 text-xs font-semibold text-white focus:border-violet-500 focus:outline-none sm:max-w-[240px]"
+        />
+        {projectId ? (
+          <span className="hidden font-mono text-[10px] text-gray-500 sm:inline">
+            {projectId.slice(0, 8)}
+          </span>
+        ) : (
+          <span className="text-[10px] text-amber-200/80">Unsaved</span>
+        )}
+        {projectStatus && (
+          <span className="text-[10px] text-emerald-300/80">{projectStatus}</span>
+        )}
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowDescriptionPanel((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-300 hover:border-violet-500/40 hover:text-violet-100 transition"
+            title="Edit saved social description"
+          >
+            <Pencil className="h-3 w-3" />
+            Description
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowProjectsPanel((v) => !v);
+              if (!showProjectsPanel) void refreshProjectList();
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-300 hover:border-violet-500/40 hover:text-violet-100 transition"
+          >
+            <FolderOpen className="h-3 w-3" />
+            Projects
+          </button>
+          <button
+            type="button"
+            onClick={() => void startNewProject()}
+            disabled={projectBusy}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-300 hover:border-violet-500/40 hover:text-violet-100 transition disabled:opacity-50"
+          >
+            <FolderPlus className="h-3 w-3" />
+            New
+          </button>
+          <button
+            type="button"
+            onClick={() => void saveCurrentProject()}
+            disabled={projectBusy}
+            className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-600/20 px-2.5 py-1.5 text-[10px] font-semibold text-violet-100 hover:bg-violet-600/30 transition disabled:opacity-50"
+          >
+            <Save className="h-3 w-3" />
+            {projectBusy ? 'Working…' : 'Save'}
+          </button>
+        </div>
+      </div>
+
+      {showDescriptionPanel && (
+        <div className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+              Social description
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowDescriptionPanel(false)}
+              className="rounded-md p-1 text-gray-500 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <textarea
+            value={projectDescription}
+            onChange={(e) => setProjectDescription(e.target.value)}
+            rows={4}
+            placeholder="Caption / description saved with this project…"
+            className="w-full rounded-xl border border-[#252538] bg-[#181824] px-3 py-2 text-xs text-gray-100 focus:border-violet-500 focus:outline-none"
+          />
+          <p className="text-[10px] text-gray-500">
+            Saved with the project folder so you can reuse it later for posting.
+          </p>
+        </div>
+      )}
+
+      {showProjectsPanel && (
+        <div className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+              Project folders
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowProjectsPanel(false)}
+              className="rounded-md p-1 text-gray-500 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {projectList.length === 0 ? (
+            <p className="text-xs text-gray-500">
+              No saved projects yet. Create a YouTube clip and open it as a project, or click New.
+            </p>
+          ) : (
+            <div className="max-h-56 space-y-1.5 overflow-y-auto">
+              {projectList.map((p) => (
+                <div
+                  key={p.id}
+                  className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 ${
+                    p.id === projectId
+                      ? 'border-violet-500/40 bg-violet-600/10'
+                      : 'border-[#252538] bg-[#181824]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProjectsPanel(false);
+                      void hydrateProject(p.id);
+                    }}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <p className="truncate text-xs font-semibold text-gray-100">{p.name}</p>
+                    <p className="truncate text-[10px] text-gray-500">
+                      {p.asset_count} media
+                      {p.description ? ` · ${p.description.slice(0, 60)}` : ''}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void removeProject(p.id)}
+                    className="rounded-lg border border-red-500/30 p-1.5 text-red-300 hover:bg-red-500/10 transition"
+                    title="Delete project folder"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1710,6 +2217,17 @@ export default function EditorPage() {
                             : 'Drag to a V lane'}
                         </p>
                       </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void removeMediaAsset(asset.id);
+                        }}
+                        className="rounded-md p-1 text-gray-600 opacity-0 group-hover:opacity-100 hover:text-red-300 transition"
+                        title="Remove from media / project folder"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   ))}
                   <button
