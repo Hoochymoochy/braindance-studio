@@ -5,7 +5,12 @@ import type {
   ProjectTimeline,
 } from '@/types/project';
 import { projectAssetUrl } from '@/types/project';
-import type { MediaAsset } from '@/lib/editor';
+import {
+  DYNAMIC_CLIP_ASSET_ID,
+  DYNAMIC_CLIP_PLACEHOLDER_NAME,
+  DYNAMIC_CLIP_PLACEHOLDER_URL,
+  type MediaAsset,
+} from '@/lib/editor';
 
 export { projectAssetUrl };
 
@@ -125,16 +130,32 @@ export async function deleteProjectAsset(
 export function mediaAssetsFromProject(
   project: EditorProject
 ): MediaAsset[] {
-  return (project.assets || []).map((a) => ({
-    id: a.id,
-    name: a.name,
-    url: projectAssetUrl(project.id, a.id),
-    duration: Number(a.duration) || 0,
-    width: Number(a.width) || 0,
-    height: Number(a.height) || 0,
-    kind: a.kind === 'audio' ? 'audio' : 'video',
-    revokeOnClear: false,
-  }));
+  return (project.assets || []).map((a) => {
+    const nameNorm = (a.name || '').toLowerCase().replace(/[_-]+/g, ' ');
+    const isDynamicVideo =
+      a.id === DYNAMIC_CLIP_ASSET_ID ||
+      a.name === DYNAMIC_CLIP_PLACEHOLDER_NAME ||
+      (a.kind !== 'audio' && /dynamic clip/i.test(a.name || ''));
+    // Stripped placeholder audio stays tagged so Save never bakes it into the bumper.
+    const isDynamicAudio =
+      a.kind === 'audio' &&
+      (/dynamic clip/i.test(nameNorm) || /render placeholder/i.test(nameNorm));
+    const isDynamic = isDynamicVideo || isDynamicAudio;
+    return {
+      id: isDynamicVideo ? DYNAMIC_CLIP_ASSET_ID : a.id,
+      name: isDynamicVideo ? DYNAMIC_CLIP_PLACEHOLDER_NAME : a.name,
+      // Always use the shared public placeholder — not a project asset file.
+      url: isDynamicVideo
+        ? DYNAMIC_CLIP_PLACEHOLDER_URL
+        : projectAssetUrl(project.id, a.id),
+      duration: Number(a.duration) || (isDynamicVideo ? 30 : 0),
+      width: Number(a.width) || (isDynamicVideo ? 1080 : 0),
+      height: Number(a.height) || (isDynamicVideo ? 1920 : 0),
+      kind: a.kind === 'audio' ? 'audio' : 'video',
+      revokeOnClear: false,
+      ...(isDynamic ? { templateSlot: 'dynamic_clip' as const } : {}),
+    };
+  });
 }
 
 /** Persist blob: assets to the project folder; rewrite ids/urls. */
@@ -186,6 +207,7 @@ export async function persistBlobAssets(
       height: uploaded.height || asset.height,
       kind: uploaded.kind === 'audio' ? 'audio' : 'video',
       revokeOnClear: false,
+      ...(asset.templateSlot ? { templateSlot: asset.templateSlot } : {}),
     });
   }
 

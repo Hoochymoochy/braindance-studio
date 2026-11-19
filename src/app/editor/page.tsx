@@ -25,10 +25,15 @@ import {
   VolumeX,
   Save,
   Pencil,
+  Loader2,
+  LayoutTemplate,
 } from 'lucide-react';
 import {
   pickRecorderMime,
+  audioBufferToWavBlob,
+  convertToMp3Blob,
   renderTimelineAudioBuffer,
+  triggerBlobDownload,
 } from '@/lib/editorAudio';
 import {
   type CaptionClip,
@@ -48,6 +53,8 @@ import {
   clipDuration,
   clipEnd,
   drawHookOverlay,
+  DYNAMIC_CLIP_ASSET_ID,
+  ensureDynamicClipPlaceholder,
   formatTimecode,
   buildTimelineTicks,
   formatRulerLabel,
@@ -59,6 +66,8 @@ import {
   resolveAudioPlayhead,
   resolvePlayhead,
   resolveVideoPlayhead,
+  bumperClipsForTemplateExport,
+  isDynamicClipAsset,
   timelineDuration,
   timelineTickStep,
   toAudioLane,
@@ -114,6 +123,8 @@ export default function EditorPage() {
   const [error, setError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportingMp3, setExportingMp3] = useState(false);
+  const [extractingAssetId, setExtractingAssetId] = useState<string | null>(null);
   const [mediaSidebarOpen, setMediaSidebarOpen] = useState(true);
   const [mutedLanes, setMutedLanes] = useState<Set<number>>(() => new Set());
   const mutedLanesRef = useRef(mutedLanes);
@@ -136,8 +147,17 @@ export default function EditorPage() {
   const [showDescriptionPanel, setShowDescriptionPanel] = useState(false);
   const [projectBusy, setProjectBusy] = useState(false);
   const [projectStatus, setProjectStatus] = useState<string | null>(null);
+  const [templateMode, setTemplateMode] = useState(false);
+  const [templateId, setTemplateId] = useState<string | null>(null);
+  const [savingTemplate, setSavingTemplate] = useState(false);
   const projectIdRef = useRef<string | null>(null);
+  const templateIdRef = useRef<string | null>(null);
   const projectHydratedRef = useRef(false);
+  const templateBootRef = useRef(false);
+
+  useEffect(() => {
+    templateIdRef.current = templateId;
+  }, [templateId]);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -146,6 +166,8 @@ export default function EditorPage() {
   const rafRef = useRef<number | null>(null);
   const lastTickRef = useRef<number | null>(null);
   const playheadRef = useRef(0);
+  /** True while transport should be playing (survives async media load / outside-gesture effects). */
+  const wantPlayingRef = useRef(false);
   const clipsRef = useRef(clips);
   const captionsRef = useRef(captions);
   const assetsRef = useRef(assets);
@@ -341,6 +363,19 @@ export default function EditorPage() {
         const project = await getProject(id);
         let media = mediaAssetsFromProject(project);
 
+        // Remap only Dynamic VIDEO ids to the stable placeholder id.
+        // Never remap Dynamic_clip.mp3 — that would steal the A-lane clip onto the MP4.
+        const dynamicIdRemap: Record<string, string> = {};
+        for (const raw of project.assets || []) {
+          if (raw.kind === 'audio') continue;
+          const isDynamic =
+            raw.id === DYNAMIC_CLIP_ASSET_ID ||
+            /dynamic clip/i.test(raw.name || '');
+          if (isDynamic && raw.id !== DYNAMIC_CLIP_ASSET_ID) {
+            dynamicIdRemap[raw.id] = DYNAMIC_CLIP_ASSET_ID;
+          }
+        }
+
         // Probe durations for assets that were copied without metadata
         const probed: MediaAsset[] = [];
         for (const asset of media) {
@@ -364,13 +399,30 @@ export default function EditorPage() {
         }
         media = probed;
 
+        const params = new URLSearchParams(window.location.search);
+        const asTemplate =
+          (params.get('mode') || '').toLowerCase() === 'template' || templateMode;
+        if (asTemplate) {
+          setTemplateMode(true);
+          try {
+            media = await ensureDynamicClipPlaceholder(media);
+          } catch (err: unknown) {
+            console.warn('Dynamic clip placeholder failed to load', err);
+          }
+        }
+
         const tl = project.timeline || {
           laneCount: 2,
           audioLaneCount: 1,
           clips: [],
           captions: [],
         };
-        let nextClips = Array.isArray(tl.clips) ? tl.clips.map((c) => ({ ...c })) : [];
+        let nextClips = Array.isArray(tl.clips)
+          ? tl.clips.map((c) => ({
+              ...c,
+              assetId: dynamicIdRemap[c.assetId] || c.assetId,
+            }))
+          : [];
         const nextCaptions = Array.isArray(tl.captions)
           ? tl.captions.map((c) => ({ ...c }))
           : [];
@@ -421,8 +473,19 @@ export default function EditorPage() {
         if (tl.hookFontSize != null) setHookFontSize(Number(tl.hookFontSize));
         if (tl.hookTextY != null) setHookTextY(Number(tl.hookTextY));
 
-        setProjectStatus(`Loaded “${project.name || 'project'}”`);
-        window.history.replaceState({}, '', `/editor?projectId=${encodeURIComponent(project.id)}`);
+        setProjectStatus(
+          asTemplate
+            ? `Template ready — Dynamic clip placeholder is in Media`
+            : `Loaded “${project.name || 'project'}”`
+        );
+        const qs = new URLSearchParams({ projectId: project.id });
+        if (asTemplate) qs.set('mode', 'template');
+        const tid = templateIdRef.current || params.get('templateId');
+        if (asTemplate && tid) {
+          setTemplateId(tid);
+          qs.set('templateId', tid);
+        }
+        window.history.replaceState({}, '', `/editor?${qs.toString()}`);
         await refreshProjectList();
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : 'Failed to load project');
@@ -431,8 +494,66 @@ export default function EditorPage() {
         setProjectBusy(false);
       }
     },
-    [refreshProjectList]
+    [refreshProjectList, templateMode]
   );
+
+  // Keep the Dynamic clip stand-in in Media (+ timeline if empty) in template mode.
+  useEffect(() => {
+    if (!templateMode) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const next = await ensureDynamicClipPlaceholder(assetsRef.current);
+        if (cancelled) return;
+        const placeholder = next.find(
+          (a) =>
+            a.kind === 'video' &&
+            (a.id === DYNAMIC_CLIP_ASSET_ID || a.templateSlot === 'dynamic_clip')
+        );
+        const assetsChanged =
+          next.length !== assetsRef.current.length ||
+          !next.every(
+            (a, i) =>
+              a.id === assetsRef.current[i]?.id &&
+              a.templateSlot === assetsRef.current[i]?.templateSlot &&
+              a.kind === assetsRef.current[i]?.kind
+          );
+        if (assetsChanged) {
+          setAssets(next);
+        }
+        // Auto-drop onto V0 when the timeline is empty so Save template isn't blocked.
+        if (placeholder && clipsRef.current.length === 0) {
+          const dur = Math.max(0.5, placeholder.duration || 30);
+          setClips([
+            {
+              id: uid('clip'),
+              assetId: placeholder.id,
+              inPoint: 0,
+              outPoint: dur,
+              lane: 0,
+              start: 0,
+            },
+          ]);
+          setProjectStatus('Dynamic clip is on the timeline — add your bumper, then Save template');
+        } else if (assetsChanged && placeholder) {
+          // Timeline may still reference Dynamic video even if Media only had the MP3.
+          const hasDynamicVideoClip = clipsRef.current.some(
+            (c) => c.assetId === DYNAMIC_CLIP_ASSET_ID || c.assetId === placeholder.id
+          );
+          setProjectStatus(
+            hasDynamicVideoClip
+              ? 'Dynamic clip MP4 restored in Media — keep Dynamic MP3 on A for preview'
+              : 'Dynamic clip MP4 is in Media — drag it to a V lane (MP3 stays on Audio)'
+          );
+        }
+      } catch (err: unknown) {
+        console.warn('Dynamic clip placeholder failed to load', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [templateMode, projectId]);
 
   const saveCurrentProject = useCallback(async () => {
     setProjectBusy(true);
@@ -491,11 +612,16 @@ export default function EditorPage() {
       setProjectName(saved.name);
       setProjectDescription(saved.description || '');
       setProjectStatus('Saved');
-      window.history.replaceState({}, '', `/editor?projectId=${encodeURIComponent(id)}`);
+      const qs = new URLSearchParams({ projectId: id });
+      if (templateMode) qs.set('mode', 'template');
+      if (templateMode && templateId) qs.set('templateId', templateId);
+      window.history.replaceState({}, '', `/editor?${qs.toString()}`);
       await refreshProjectList();
+      return id;
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save project');
       setProjectStatus(null);
+      return null;
     } finally {
       setProjectBusy(false);
     }
@@ -509,15 +635,26 @@ export default function EditorPage() {
     hookFontSize,
     hookTextY,
     refreshProjectList,
+    templateMode,
+    templateId,
   ]);
 
-  const startNewProject = useCallback(async () => {
+  const startNewProject = useCallback(async (opts?: {
+    name?: string;
+    description?: string;
+    templateMode?: boolean;
+  }) => {
     setProjectBusy(true);
     setError(null);
     try {
+      const asTemplate = Boolean(opts?.templateMode);
       const created = await createProject({
-        name: 'Untitled project',
-        description: '',
+        name: opts?.name || (asTemplate ? 'Intro template' : 'Untitled project'),
+        description:
+          opts?.description ||
+          (asTemplate
+            ? 'Template: bumper + Dynamic on timeline. Strip Dynamic → MP3 for preview; Save still bakes bumper only.'
+            : ''),
       });
       setAssets((prev) => {
         prev.forEach((a) => {
@@ -541,13 +678,25 @@ export default function EditorPage() {
       futureRef.current = [];
       setProjectId(created.id);
       setProjectName(created.name);
-      setProjectDescription('');
-      setProjectStatus('New project folder created');
-      window.history.replaceState(
-        {},
-        '',
-        `/editor?projectId=${encodeURIComponent(created.id)}`
-      );
+      setProjectDescription(created.description || opts?.description || '');
+      setTemplateMode(asTemplate);
+      if (asTemplate) {
+        try {
+          const withPlaceholder = await ensureDynamicClipPlaceholder([]);
+          setAssets(withPlaceholder);
+          setProjectStatus('Template ready — Dynamic clip placeholder is in Media');
+        } catch (err: unknown) {
+          setProjectStatus('Template editor ready — import your intro video');
+          console.warn('Dynamic clip placeholder failed to load', err);
+        }
+      } else {
+        setProjectStatus('New project folder created');
+      }
+      const qs = new URLSearchParams({ projectId: created.id });
+      if (asTemplate) qs.set('mode', 'template');
+      const tid = templateIdRef.current;
+      if (asTemplate && tid) qs.set('templateId', tid);
+      window.history.replaceState({}, '', `/editor?${qs.toString()}`);
       await refreshProjectList();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to create project');
@@ -592,6 +741,53 @@ export default function EditorPage() {
     const openProjectId = params.get('projectId');
     const clipId = params.get('clipId');
     const nameParam = params.get('name');
+    const mode = (params.get('mode') || '').toLowerCase();
+    const asTemplate = mode === 'template';
+    const urlTemplateId = (params.get('templateId') || '').trim() || null;
+    setTemplateMode(asTemplate);
+    if (urlTemplateId) {
+      setTemplateId(urlTemplateId);
+      templateIdRef.current = urlTemplateId;
+    }
+
+    if (asTemplate && !openProjectId && !templateBootRef.current) {
+      templateBootRef.current = true;
+      projectHydratedRef.current = true;
+      void (async () => {
+        // Reopen this template's bound project when possible.
+        try {
+          if (urlTemplateId) {
+            const res = await fetch(
+              `/api/templates/${encodeURIComponent(urlTemplateId)}`,
+              { cache: 'no-store' }
+            );
+            const data = await res.json();
+            const boundId = String(data.template?.project_id || '').trim();
+            if (boundId) {
+              await hydrateProject(boundId);
+              return;
+            }
+          } else {
+            const res = await fetch('/api/templates', { cache: 'no-store' });
+            const data = await res.json();
+            const boundId = String(data.editor_project_id || '').trim();
+            const firstId = String(data.templates?.[0]?.id || '').trim();
+            if (firstId) {
+              setTemplateId(firstId);
+              templateIdRef.current = firstId;
+            }
+            if (boundId) {
+              await hydrateProject(boundId);
+              return;
+            }
+          }
+        } catch {
+          // fall through to a fresh template project
+        }
+        await startNewProject({ templateMode: true });
+      })();
+      return;
+    }
 
     if (openProjectId) {
       projectHydratedRef.current = true;
@@ -619,7 +815,7 @@ export default function EditorPage() {
         window.history.replaceState({}, '', '/editor');
       }
     });
-  }, [ingestPending, hydrateProject, refreshProjectList]);
+  }, [ingestPending, hydrateProject, refreshProjectList, startNewProject]);
 
   const totalDuration = useMemo(() => timelineDuration(clips), [clips]);
   const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
@@ -651,6 +847,7 @@ export default function EditorPage() {
     const videoHit = resolveVideoPlayhead(clipsNow, time);
     const audioHit = resolveAudioPlayhead(clipsNow, time);
     const muted = mutedLanesRef.current;
+    const shouldPlay = wantPlayingRef.current;
 
     // --- Picture (video lanes only) ---
     if (video) {
@@ -675,7 +872,7 @@ export default function EditorPage() {
           if (needsSrc) {
             video.onloadeddata = () => {
               seekV();
-              if (playing) void video.play().catch(() => undefined);
+              if (wantPlayingRef.current) void video.play().catch(() => undefined);
             };
           } else {
             seekV();
@@ -691,12 +888,16 @@ export default function EditorPage() {
     if (video) {
       // Mute embedded video audio whenever an Audio-lane clip is driving sound
       // (or when that video lane itself is muted / no audio hit).
+      // A-lane MP3 must be the only audible source — never let MP4 bleed through.
       if (useDedicatedAudio) {
         video.muted = true;
+        video.defaultMuted = true;
       } else if (audioHit && !isAudioLane(audioHit.clip.lane)) {
         video.muted = muted.has(audioHit.clip.lane);
+        video.defaultMuted = video.muted;
       } else {
         video.muted = true;
+        video.defaultMuted = true;
       }
       video.volume = 1;
     }
@@ -704,6 +905,7 @@ export default function EditorPage() {
     if (audio) {
       if (!useDedicatedAudio || !audioHit || audioMuted) {
         audio.pause();
+        audio.muted = true;
         if (!useDedicatedAudio) {
           audio.removeAttribute('src');
           delete audio.dataset.assetId;
@@ -711,34 +913,44 @@ export default function EditorPage() {
       } else {
         const aAsset = assetsRef.current.find((a) => a.id === audioHit.clip.assetId);
         if (aAsset) {
-          const needsSrc = audio.dataset.assetId !== aAsset.id;
+          const needsSrc = audio.dataset.assetId !== aAsset.id || !audio.src;
           if (needsSrc) {
             audio.src = aAsset.url;
             audio.dataset.assetId = aAsset.id;
             audio.load();
           }
+          audio.muted = false;
+          audio.volume = 1;
           const seekA = () => {
             if (Math.abs(audio.currentTime - audioHit.localTime) > 0.08) {
               audio.currentTime = audioHit.localTime;
             }
           };
+          const playA = () => {
+            if (!wantPlayingRef.current) return;
+            void audio.play().catch(() => undefined);
+          };
           if (needsSrc) {
             audio.onloadeddata = () => {
               seekA();
-              if (playing) void audio.play().catch(() => undefined);
+              playA();
+            };
+            audio.oncanplay = () => {
+              playA();
             };
           } else {
             seekA();
-            if (playing) void audio.play().catch(() => undefined);
+            if (shouldPlay) playA();
           }
         }
       }
     }
-  }, [playing]);
+  }, []);
 
   // Playback clock
   useEffect(() => {
     if (!playing) {
+      wantPlayingRef.current = false;
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
       lastTickRef.current = null;
@@ -746,6 +958,8 @@ export default function EditorPage() {
       audioRef.current?.pause();
       return;
     }
+
+    wantPlayingRef.current = true;
 
     const tick = (now: number) => {
       if (lastTickRef.current == null) lastTickRef.current = now;
@@ -756,6 +970,7 @@ export default function EditorPage() {
       const total = timelineDuration(clipsRef.current);
       if (next >= total) {
         next = total;
+        wantPlayingRef.current = false;
         setPlayhead(next);
         setPlaying(false);
         return;
@@ -774,6 +989,18 @@ export default function EditorPage() {
         prevA?.clip.assetId !== nextA?.clip.assetId
       ) {
         syncMediaToPlayhead(next);
+      }
+
+      // Keep A-lane audio alive if the element stalled after an async load.
+      const audio = audioRef.current;
+      if (
+        audio &&
+        wantPlayingRef.current &&
+        audio.src &&
+        audio.paused &&
+        !audio.muted
+      ) {
+        void audio.play().catch(() => undefined);
       }
 
       rafRef.current = requestAnimationFrame(tick);
@@ -818,6 +1045,34 @@ export default function EditorPage() {
       return changed ? next : prev;
     });
   }, [assets]);
+
+  // When Dynamic MP3 is on an A lane, mute Dynamic VIDEO lanes so MP4 never
+  // bleeds through — A-lane MP3 must be the only audible source.
+  useEffect(() => {
+    const hasDynamicMp3OnA = clips.some((c) => {
+      if (!isAudioLane(c.lane)) return false;
+      return isDynamicClipAsset(assets.find((a) => a.id === c.assetId));
+    });
+    if (!hasDynamicMp3OnA) return;
+    const dynamicVideoLanes = clips
+      .filter((c) => {
+        if (isAudioLane(c.lane)) return false;
+        return isDynamicClipAsset(assets.find((a) => a.id === c.assetId));
+      })
+      .map((c) => c.lane);
+    if (dynamicVideoLanes.length === 0) return;
+    setMutedLanes((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const lane of dynamicVideoLanes) {
+        if (!next.has(lane)) {
+          next.add(lane);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [clips, assets]);
 
   const toggleLaneMute = (lane: number) => {
     setMutedLanes((prev) => {
@@ -871,7 +1126,47 @@ export default function EditorPage() {
         }
       }
       setAssets((prev) => [...prev, ...loaded]);
-      if (openId) {
+
+      // Template mode: drop imported bumper MP3 under the first bumper video.
+      if (templateMode) {
+        const audioImports = loaded.filter(
+          (a) => a.kind === 'audio' && !isDynamicClipAsset(a)
+        );
+        const allAssets = [...assetsRef.current, ...loaded];
+        const bump = clipsRef.current
+          .filter((c) => {
+            if (isAudioLane(c.lane)) return false;
+            const a = allAssets.find((x) => x.id === c.assetId);
+            return a?.kind === 'video' && !isDynamicClipAsset(a);
+          })
+          .sort((a, b) => a.start - b.start)[0];
+        if (audioImports.length > 0 && bump) {
+          const audioAsset = audioImports[0];
+          const bumpDur = Math.max(0.05, clipEnd(bump) - bump.start);
+          const useDur = Math.min(
+            bumpDur,
+            Math.max(0.05, audioAsset.duration || bumpDur)
+          );
+          setAudioLaneCount((n) => Math.max(n, 1));
+          const audioClip: TimelineClip = {
+            id: uid('clip'),
+            assetId: audioAsset.id,
+            inPoint: 0,
+            outPoint: useDur,
+            lane: toAudioLane(0),
+            start: bump.start,
+          };
+          recordHistory();
+          setClips((prev) => [...prev, audioClip]);
+          setSelectedClipIds([audioClip.id]);
+          setActiveLane(audioClip.lane);
+          setProjectStatus(
+            `Bumper MP3 on A1 under your bumper (${formatTimecode(useDur)}) — Save template when ready`
+          );
+        } else if (openId) {
+          setProjectStatus(`Added ${loaded.length} file(s) to project folder`);
+        }
+      } else if (openId) {
         setProjectStatus(`Added ${loaded.length} file(s) to project folder`);
       }
     } catch (err: unknown) {
@@ -1546,13 +1841,20 @@ export default function EditorPage() {
   const togglePlayWithReturn = useCallback(() => {
     if (clipsRef.current.length === 0) return;
     if (playing) {
+      wantPlayingRef.current = false;
       setPlaying(false);
       setPlayhead(playOriginRef.current);
       return;
     }
     playOriginRef.current = playheadRef.current;
+    // Kick media inside the user-gesture stack so unmuted A-lane MP3 isn't
+    // blocked by autoplay (useEffect play() alone is often rejected).
+    wantPlayingRef.current = true;
+    syncMediaToPlayhead(playheadRef.current);
+    void videoRef.current?.play().catch(() => undefined);
+    void audioRef.current?.play().catch(() => undefined);
     setPlaying(true);
-  }, [playing]);
+  }, [playing, syncMediaToPlayhead]);
 
   // Escape / Space / Delete / Ctrl+Z / Ctrl+Shift+Z
   useEffect(() => {
@@ -1655,11 +1957,158 @@ export default function EditorPage() {
     }
   };
 
-  const exportSequence = async () => {
+  const exportTimelineMp3 = async () => {
     if (clips.length === 0) {
       setError('Add clips to the timeline before exporting.');
       return;
     }
+    setExportingMp3(true);
+    setError(null);
+    setPlaying(false);
+    videoRef.current?.pause();
+    audioRef.current?.pause();
+    try {
+      const audioBuffer = await renderTimelineAudioBuffer(
+        clipsRef.current,
+        assetMap,
+        mutedLanesRef.current
+      );
+      const wav = audioBufferToWavBlob(audioBuffer);
+      const stem = (projectName || 'dj-clipper').replace(/[^\w.-]+/g, '_').slice(0, 40);
+      const mp3 = await convertToMp3Blob(wav, `${stem}.wav`, stem);
+      triggerBlobDownload(mp3, `${stem}-${Date.now()}.mp3`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'MP3 export failed');
+    } finally {
+      setExportingMp3(false);
+    }
+  };
+
+  const extractAssetMp3 = async (asset: MediaAsset) => {
+    setExtractingAssetId(asset.id);
+    setError(null);
+    try {
+      const fromDynamic = isDynamicClipAsset(asset);
+      const res = await fetch(asset.url);
+      if (!res.ok) throw new Error(`Could not read ${asset.name}`);
+      const blob = await res.blob();
+      const stem = fromDynamic
+        ? 'Dynamic_clip'
+        : asset.name.replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '_').slice(0, 40) ||
+          'clip';
+      const ext =
+        asset.kind === 'audio'
+          ? asset.name.match(/\.[^.]+$/)?.[0] || '.mp4'
+          : '.mp4';
+      const mp3 = await convertToMp3Blob(blob, `${stem}${ext}`, stem);
+      // Add stripped audio into Media so you can drop it on an A lane
+      const fileName = `${stem}.mp3`;
+      const file = new File([mp3], fileName, { type: 'audio/mpeg' });
+      const meta = await loadMediaMeta(file);
+      const openId = projectIdRef.current;
+      let audioAsset: MediaAsset = {
+        id: uid('asset'),
+        ...meta,
+        name: fileName,
+        revokeOnClear: true,
+        ...(fromDynamic ? { templateSlot: 'dynamic_clip' as const } : {}),
+      };
+      if (openId) {
+        const uploaded = await uploadProjectAsset(openId, file, {
+          filename: fileName,
+          name: fileName,
+          duration: meta.duration,
+          width: 0,
+          height: 0,
+        });
+        if (meta.revokeOnClear && meta.url.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(meta.url);
+          } catch {
+            // ignore
+          }
+        }
+        audioAsset = {
+          id: uploaded.id,
+          name: uploaded.name || fileName,
+          url: projectAssetUrl(openId, uploaded.id),
+          duration: uploaded.duration || meta.duration,
+          width: 0,
+          height: 0,
+          kind: 'audio',
+          revokeOnClear: false,
+          ...(fromDynamic ? { templateSlot: 'dynamic_clip' as const } : {}),
+        };
+      }
+      setAssets((prev) => [...prev, audioAsset]);
+
+      // Mute video lanes that currently play this video (picture stays, sound from A lane)
+      const sourceClips = clipsRef.current.filter(
+        (c) => c.assetId === asset.id && !isAudioLane(c.lane)
+      );
+      setMutedLanes((prev) => {
+        const next = new Set(prev);
+        for (const c of sourceClips) next.add(c.lane);
+        return next;
+      });
+
+      // Auto-drop stripped MP3 under the source clip(s) on A1.
+      if (sourceClips.length > 0) {
+        const target = [...sourceClips].sort((a, b) => a.start - b.start)[0];
+        const targetDur = Math.max(0.05, clipEnd(target) - target.start);
+        const audioDur = Math.max(0.05, audioAsset.duration || targetDur);
+        // Dynamic: keep full placeholder MP3 for timeline preview.
+        // Bumper: trim MP3 to the bumper video length so Save stays short.
+        const useDur = fromDynamic ? audioDur : Math.min(targetDur, audioDur);
+        setAudioLaneCount((n) => Math.max(n, 1));
+        const audioClip: TimelineClip = {
+          id: uid('clip'),
+          assetId: audioAsset.id,
+          inPoint: 0,
+          outPoint: useDur,
+          lane: toAudioLane(0),
+          start: target.start,
+        };
+        recordHistory();
+        setClips((prev) => [
+          ...prev.filter((c) => !(isAudioLane(c.lane) && c.assetId === audioAsset.id)),
+          audioClip,
+        ]);
+        setSelectedClipIds([audioClip.id]);
+        setActiveLane(audioClip.lane);
+        // Preload A-lane MP3 so the next Play gesture can start it (autoplay-safe).
+        requestAnimationFrame(() => syncMediaToPlayhead(playheadRef.current));
+        setProjectStatus(
+          fromDynamic
+            ? `Dynamic MP3 on A1 — only this audio plays (Dynamic MP4 stays muted)`
+            : templateMode
+              ? `Bumper MP3 on A1 (${formatTimecode(useDur)}) — Save template to bake it into the intro`
+              : `Stripped audio from “${asset.name}” — on A1`
+        );
+      } else {
+        setProjectStatus(
+          fromDynamic
+            ? `Dynamic MP3 in Media — drag it under the Dynamic clip on an Audio lane`
+            : `Stripped audio from “${asset.name}” — drag the MP3 to an Audio lane`
+        );
+      }
+      if (!templateMode) {
+        triggerBlobDownload(mp3, fileName);
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'MP3 extract failed');
+    } finally {
+      setExtractingAssetId(null);
+    }
+  };
+
+  const exportSequence = async (opts?: { saveAsIntroTemplate?: boolean }) => {
+    if (clips.length === 0) {
+      setError('Add clips to the timeline before exporting.');
+      return;
+    }
+    const saveAsIntro = Boolean(opts?.saveAsIntroTemplate);
+    if (saveAsIntro) setSavingTemplate(true);
     setExporting(true);
     setError(null);
     setPlaying(false);
@@ -1668,12 +2117,33 @@ export default function EditorPage() {
 
     let audioCtx: AudioContext | null = null;
     try {
-      const clipsNow = clipsRef.current;
+      // Template save: export bumper only — never bake the Dynamic clip stand-in
+      // (video) or audio stripped from that placeholder.
+      const clipsNow = saveAsIntro
+        ? bumperClipsForTemplateExport(clipsRef.current, assetsRef.current)
+        : clipsRef.current;
+      if (saveAsIntro && clipsNow.length === 0) {
+        throw new Error(
+          'Add your own bumper video/MP3 (not the Dynamic clip), then Save template. Dynamic clip is only a Process placeholder.'
+        );
+      }
+      if (saveAsIntro) {
+        const hasOwnVideo = clipsNow.some((c) => {
+          const a = assetsRef.current.find((x) => x.id === c.assetId);
+          return a?.kind === 'video';
+        });
+        if (!hasOwnVideo) {
+          throw new Error(
+            'Template bumper needs your own video on the timeline (Dynamic clip is excluded from Save).'
+          );
+        }
+      }
       const total = timelineDuration(clipsNow);
       if (total < 0.05) throw new Error('Timeline is too short to export.');
 
       // Prefer a video asset for canvas size (vertical shorts when available)
       const videoHitAsset =
+        assets.find((a) => a.kind === 'video' && a.templateSlot !== 'dynamic_clip') ||
         assets.find((a) => a.kind === 'video') ||
         assets.find((a) => a.id === clipsNow[0]?.assetId);
       const w = videoHitAsset?.width || 1080;
@@ -1839,22 +2309,82 @@ export default function EditorPage() {
       });
 
       const blob = await done;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `dj-clipper-${Date.now()}.${ext}`;
-      a.click();
-      URL.revokeObjectURL(url);
-      if (ext !== 'mp4') {
-        setError(
-          'Exported with audio. This browser saved WebM — Chrome/Edge usually export MP4.'
+      if (saveAsIntro) {
+        const form = new FormData();
+        const filename = ext === 'mp4' ? 'intro.mp4' : `intro.${ext}`;
+        form.append('video', blob, filename);
+        const boundProjectId = projectIdRef.current;
+        if (boundProjectId) {
+          form.append('project_id', boundProjectId);
+        }
+        if (projectName) {
+          form.append('name', projectName);
+        }
+        let tid = templateIdRef.current;
+        if (!tid) {
+          // Create a library entry if Discover opened editor without an id.
+          const created = await fetch('/api/templates', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: projectName || 'Intro template',
+              project_id: boundProjectId,
+            }),
+          });
+          const createdData = await created.json().catch(() => ({}));
+          tid = String(createdData.template?.id || '').trim() || null;
+          if (tid) {
+            setTemplateId(tid);
+            templateIdRef.current = tid;
+          }
+        }
+        const saveUrl = tid
+          ? `/api/templates/${encodeURIComponent(tid)}/intro`
+          : '/api/templates/intro';
+        if (tid) form.append('template_id', tid);
+        const res = await fetch(saveUrl, {
+          method: 'POST',
+          body: form,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.success === false) {
+          throw new Error(data.error || data.detail || 'Failed to save intro template');
+        }
+        const savedTid = String(data.template?.id || tid || '').trim();
+        if (savedTid) {
+          setTemplateId(savedTid);
+          templateIdRef.current = savedTid;
+          const qs = new URLSearchParams({ mode: 'template', templateId: savedTid });
+          if (boundProjectId) qs.set('projectId', boundProjectId);
+          window.history.replaceState({}, '', `/editor?${qs.toString()}`);
+        }
+        setProjectStatus(
+          'Template saved — bumper only. Dynamic clip is replaced by the real moment on Process.'
         );
+        if (ext !== 'mp4') {
+          setError(
+            'Saved, but this browser exported WebM. Prefer Chrome/Edge for MP4 intros.'
+          );
+        }
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `dj-clipper-${Date.now()}.${ext}`;
+        a.click();
+        URL.revokeObjectURL(url);
+        if (ext !== 'mp4') {
+          setError(
+            'Exported with audio. This browser saved WebM — Chrome/Edge usually export MP4.'
+          );
+        }
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Export failed');
     } finally {
       await audioCtx?.close().catch(() => undefined);
       setExporting(false);
+      setSavingTemplate(false);
     }
   };
 
@@ -1920,8 +2450,15 @@ export default function EditorPage() {
   })();
 
   const removeMediaAsset = async (assetId: string) => {
+    const target = assetsRef.current.find((a) => a.id === assetId);
+    // Dynamic VIDEO is a shared public stand-in — keep it in template Media.
+    if (templateMode && target?.kind === 'video' && isDynamicClipAsset(target)) {
+      setError('Keep the Dynamic clip MP4 in Media — strip it for MP3, or remove the MP3 instead.');
+      return;
+    }
     const openId = projectIdRef.current;
-    if (openId) {
+    // Placeholder video is not a project file; only delete uploaded assets.
+    if (openId && assetId !== DYNAMIC_CLIP_ASSET_ID) {
       try {
         await deleteProjectAsset(openId, assetId);
       } catch (err: unknown) {
@@ -1930,10 +2467,10 @@ export default function EditorPage() {
       }
     }
     setAssets((prev) => {
-      const target = prev.find((a) => a.id === assetId);
-      if (target?.revokeOnClear) {
+      const doomed = prev.find((a) => a.id === assetId);
+      if (doomed?.revokeOnClear) {
         try {
-          URL.revokeObjectURL(target.url);
+          URL.revokeObjectURL(doomed.url);
         } catch {
           // ignore
         }
@@ -1959,12 +2496,16 @@ export default function EditorPage() {
       )}
 
       <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#1e1e2d] bg-[#12121a] px-3 py-2">
-        <FolderOpen className="h-4 w-4 shrink-0 text-violet-400" />
+        {templateMode ? (
+          <LayoutTemplate className="h-4 w-4 shrink-0 text-fuchsia-300" />
+        ) : (
+          <FolderOpen className="h-4 w-4 shrink-0 text-violet-400" />
+        )}
         <input
           type="text"
           value={projectName}
           onChange={(e) => setProjectName(e.target.value)}
-          placeholder="Project name"
+          placeholder={templateMode ? 'Intro template' : 'Project name'}
           className="min-w-[140px] flex-1 rounded-lg border border-[#252538] bg-[#181824] px-2.5 py-1.5 text-xs font-semibold text-white focus:border-violet-500 focus:outline-none sm:max-w-[240px]"
         />
         {projectId ? (
@@ -1978,15 +2519,17 @@ export default function EditorPage() {
           <span className="text-[10px] text-emerald-300/80">{projectStatus}</span>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowDescriptionPanel((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-300 hover:border-violet-500/40 hover:text-violet-100 transition"
-            title="Edit saved social description"
-          >
-            <Pencil className="h-3 w-3" />
-            Description
-          </button>
+          {!templateMode && (
+            <button
+              type="button"
+              onClick={() => setShowDescriptionPanel((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-300 hover:border-violet-500/40 hover:text-violet-100 transition"
+              title="Edit saved social description"
+            >
+              <Pencil className="h-3 w-3" />
+              Description
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -2000,7 +2543,7 @@ export default function EditorPage() {
           </button>
           <button
             type="button"
-            onClick={() => void startNewProject()}
+            onClick={() => void startNewProject(templateMode ? { templateMode: true } : undefined)}
             disabled={projectBusy}
             className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-300 hover:border-violet-500/40 hover:text-violet-100 transition disabled:opacity-50"
           >
@@ -2009,12 +2552,51 @@ export default function EditorPage() {
           </button>
           <button
             type="button"
-            onClick={() => void saveCurrentProject()}
-            disabled={projectBusy}
-            className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-600/20 px-2.5 py-1.5 text-[10px] font-semibold text-violet-100 hover:bg-violet-600/30 transition disabled:opacity-50"
+            onClick={() => {
+              if (templateMode) {
+                if (clips.length === 0) {
+                  setError(
+                    'Put at least one clip on the timeline (Dynamic clip + your bumper), then Save template.'
+                  );
+                  return;
+                }
+                void (async () => {
+                  // Persist timeline + media first so Edit template reopens your layout.
+                  const id = await saveCurrentProject();
+                  if (!id && !projectIdRef.current) {
+                    setError('Could not save the template project folder.');
+                    return;
+                  }
+                  await exportSequence({ saveAsIntroTemplate: true });
+                })();
+              } else {
+                void saveCurrentProject();
+              }
+            }}
+            disabled={projectBusy || (templateMode && (exporting || savingTemplate))}
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[10px] font-semibold transition disabled:opacity-50 ${
+              templateMode
+                ? 'border border-fuchsia-500/40 bg-fuchsia-600/25 text-fuchsia-50 hover:bg-fuchsia-600/35'
+                : 'border border-violet-500/40 bg-violet-600/20 text-violet-100 hover:bg-violet-600/30'
+            }`}
+            title={
+              templateMode
+                ? 'Export timeline and overwrite the Discover intro template'
+                : 'Save project folder'
+            }
           >
-            <Save className="h-3 w-3" />
-            {projectBusy ? 'Working…' : 'Save'}
+            {projectBusy || savingTemplate || (templateMode && exporting) ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Save className="h-3 w-3" />
+            )}
+            {templateMode
+              ? savingTemplate || exporting
+                ? 'Saving template…'
+                : 'Save template'
+              : projectBusy
+                ? 'Working…'
+                : 'Save'}
           </button>
         </div>
       </div>
@@ -2186,8 +2768,18 @@ export default function EditorPage() {
                         setDraggingAsset(false);
                         setDropLane(null);
                       }}
-                      className="group flex cursor-grab items-center gap-2 rounded-xl border border-[#252538] bg-[#181824] p-2 hover:border-violet-500/30 transition active:cursor-grabbing"
-                      title="Drag onto a timeline lane"
+                      className={`group flex cursor-grab items-center gap-2 rounded-xl border p-2 transition active:cursor-grabbing ${
+                        isDynamicClipAsset(asset)
+                          ? 'border-fuchsia-500/40 bg-fuchsia-600/10 hover:border-fuchsia-400/50'
+                          : 'border-[#252538] bg-[#181824] hover:border-violet-500/30'
+                      }`}
+                      title={
+                        isDynamicClipAsset(asset)
+                          ? asset.kind === 'audio'
+                            ? 'Dynamic MP3 — drag onto an Audio lane under Dynamic'
+                            : 'Dynamic clip slot — drag onto a V lane'
+                          : 'Drag onto a timeline lane'
+                      }
                     >
                       <div className="relative flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black pointer-events-none">
                         {asset.kind === 'audio' ? (
@@ -2202,7 +2794,9 @@ export default function EditorPage() {
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[11px] font-medium text-gray-200">{asset.name}</p>
+                        <p className="truncate text-[11px] font-medium text-gray-200">
+                          {asset.name}
+                        </p>
                         <p className="font-mono text-[10px] text-gray-500">
                           {formatTimecode(asset.duration)}
                           {asset.kind === 'audio'
@@ -2211,23 +2805,57 @@ export default function EditorPage() {
                               ? ` · ${asset.width}×${asset.height}`
                               : ''}
                         </p>
-                        <p className="text-[9px] text-violet-300/80 mt-0.5">
-                          {asset.kind === 'audio'
-                            ? 'Drag to Audio (A) lane'
-                            : 'Drag to a V lane'}
-                        </p>
+                        {isDynamicClipAsset(asset) ? (
+                          <p className="text-[9px] text-fuchsia-300/90 mt-0.5">
+                            {asset.kind === 'audio'
+                              ? 'Dynamic MP3 — use on A under Dynamic (excluded from bumper Save)'
+                              : 'Stand-in for Discover — strip audio or drag to a V lane'}
+                          </p>
+                        ) : (
+                          <p className="text-[9px] text-violet-300/80 mt-0.5">
+                            {asset.kind === 'audio'
+                              ? templateMode
+                                ? 'Bumper MP3 — drag under your bumper on A1'
+                                : 'Drag to Audio (A) lane'
+                              : 'Drag to a V lane'}
+                          </p>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void removeMediaAsset(asset.id);
-                        }}
-                        className="rounded-md p-1 text-gray-600 opacity-0 group-hover:opacity-100 hover:text-red-300 transition"
-                        title="Remove from media / project folder"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex shrink-0 flex-col gap-0.5 opacity-0 group-hover:opacity-100 transition">
+                        {asset.kind === 'video' && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void extractAssetMp3(asset);
+                            }}
+                            disabled={extractingAssetId === asset.id}
+                            className="rounded-md p-1 text-gray-600 hover:text-sky-300 transition disabled:opacity-50"
+                            title={
+                              isDynamicClipAsset(asset)
+                                ? 'Strip Dynamic audio → MP3 for the A lane (preview; not baked into bumper)'
+                                : 'Strip audio → add MP3 to Media (mutes this video’s V lane)'
+                            }
+                          >
+                            {extractingAssetId === asset.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Music className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void removeMediaAsset(asset.id);
+                          }}
+                          className="rounded-md p-1 text-gray-600 hover:text-red-300 transition"
+                          title="Remove from media / project folder"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                   <button
@@ -2242,16 +2870,26 @@ export default function EditorPage() {
                 </>
               )}
             </div>
-            <div className="border-t border-[#1e1e2d] p-2">
+            <div className="space-y-1.5 border-t border-[#1e1e2d] p-2">
               <button
                 type="button"
                 onClick={() => void exportSequence()}
-                disabled={exporting || clips.length === 0}
+                disabled={exporting || exportingMp3 || clips.length === 0}
                 className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#252538] bg-[#181824] px-2 py-2 text-[10px] font-semibold text-gray-400 hover:border-violet-500/30 hover:text-violet-200 transition disabled:opacity-40"
                 title="Export preview as MP4 (video + audio + captions)"
               >
                 <Download className="h-3 w-3" />
                 {exporting ? 'Exporting…' : 'Export MP4'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void exportTimelineMp3()}
+                disabled={exporting || exportingMp3 || clips.length === 0}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#252538] bg-[#181824] px-2 py-2 text-[10px] font-semibold text-gray-400 hover:border-sky-500/30 hover:text-sky-200 transition disabled:opacity-40"
+                title="Export timeline audio as MP3"
+              >
+                <Music className="h-3 w-3" />
+                {exportingMp3 ? 'Exporting…' : 'Export MP3'}
               </button>
             </div>
           </aside>
@@ -2278,11 +2916,20 @@ export default function EditorPage() {
               <button
                 type="button"
                 onClick={() => void exportSequence()}
-                disabled={exporting || clips.length === 0}
+                disabled={exporting || exportingMp3 || clips.length === 0}
                 className="rounded-lg border border-[#252538] p-1.5 text-gray-500 hover:border-violet-500/30 hover:text-violet-200 transition disabled:opacity-40"
                 title="Export MP4"
               >
                 <Download className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void exportTimelineMp3()}
+                disabled={exporting || exportingMp3 || clips.length === 0}
+                className="rounded-lg border border-[#252538] p-1.5 text-gray-500 hover:border-sky-500/30 hover:text-sky-200 transition disabled:opacity-40"
+                title="Export MP3"
+              >
+                <Music className="h-3.5 w-3.5" />
               </button>
             </div>
           </aside>
@@ -2291,7 +2938,8 @@ export default function EditorPage() {
         {/* Preview */}
         <section className="flex min-w-0 flex-1 flex-col gap-3 min-h-0">
           <div className="relative rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-3">
-            <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
+            <div className="flex justify-center">
+              <div className="relative aspect-[9/16] h-[min(72vh,780px)] w-auto max-w-full overflow-hidden rounded-xl bg-black">
               <audio ref={audioRef} preload="auto" className="hidden" />
               {clips.length === 0 ? (
                 <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-gray-500">
@@ -2303,7 +2951,8 @@ export default function EditorPage() {
                   <video
                     ref={videoRef}
                     playsInline
-                    className={`h-full w-full object-contain ${
+                    muted={audioFromAudioLane || (activeVideoHit ? mutedLanes.has(activeVideoHit.clip.lane) : true)}
+                    className={`h-full w-full object-cover ${
                       !activeAsset ? 'opacity-0' : ''
                     }`}
                   />
@@ -2344,6 +2993,7 @@ export default function EditorPage() {
               ) : null}
               <div className="absolute bottom-2 left-2 rounded-full bg-black/70 px-2.5 py-1 font-mono text-[11px] text-white border border-white/10">
                 {formatTimecode(playhead)} / {formatTimecode(totalDuration)}
+              </div>
               </div>
             </div>
 
@@ -2480,6 +3130,10 @@ export default function EditorPage() {
                 </button>
                 <button
                   type="button"
+                  onPointerDown={() => {
+                    // Attach/preload A-lane MP3 during the gesture so Play can unmute it.
+                    if (!playing) syncMediaToPlayhead(playheadRef.current);
+                  }}
                   onClick={togglePlayWithReturn}
                   disabled={clips.length === 0}
                   className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-violet-500 transition disabled:opacity-50"
@@ -2871,7 +3525,9 @@ export default function EditorPage() {
                       Audio
                     </div>
                     <p className="px-2 text-[9px] text-emerald-200/50">
-                      Drop mp3 here · plays over muted video audio
+                      {templateMode
+                        ? 'A lane: bumper MP3 + Dynamic MP3 for preview · Save bakes bumper only'
+                        : 'Drop mp3 here · plays over muted video audio'}
                     </p>
                   </div>
 

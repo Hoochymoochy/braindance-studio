@@ -33,6 +33,8 @@ export function Header() {
           <nav className="flex items-center gap-1 border-l border-[#1e1e2d] pl-3 sm:pl-4">
             {navLink('/editor', 'Editor', pathname === '/editor' || pathname === '/')}
             {navLink('/studio', 'YouTube Clip', pathname === '/studio')}
+            {navLink('/discover', 'Discover', pathname === '/discover')}
+            {navLink('/clips', 'Clips', pathname === '/clips')}
           </nav>
         </div>
       </div>

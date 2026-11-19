@@ -98,4 +98,24 @@ export interface DiscoveryCandidate {
   error_message?: string | null;
   created_at: string;
   updated_at: string;
+  /** Which template MP4s exist on the render host. */
+  variants?: {
+    header?: boolean;
+    intro?: boolean;
+    default?: boolean;
+    [key: string]: boolean | undefined;
+  };
+  /** Absolute (or relative) download URLs keyed by variant. */
+  download_urls?: {
+    header?: string;
+    intro?: string;
+    [key: string]: string | undefined;
+  };
+  /** Named template variants for Clips UI (preferred over header/intro). */
+  variant_list?: Array<{
+    key: string;
+    name: string;
+    template_id?: string | null;
+    url?: string;
+  }>;
 }

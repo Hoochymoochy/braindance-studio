@@ -31,11 +31,18 @@ export async function GET() {
       });
       if (res.ok) {
         const data = await res.json();
-        const candidates = (data.candidates || []).map((c: Record<string, unknown>) => ({
+        const mapRow = (c: Record<string, unknown>) => ({
           ...c,
           preview_url: withPreviewCacheBust(c.preview_url as string | null, posterUrl),
-        }));
-        return NextResponse.json({ ...data, candidates, count: candidates.length });
+        });
+        const candidates = (data.candidates || []).map(mapRow);
+        const ready = (data.ready || []).map(mapRow);
+        return NextResponse.json({
+          ...data,
+          candidates,
+          ready,
+          count: candidates.length,
+        });
       }
     } catch {
       // Fall through to Supabase query
@@ -63,15 +70,26 @@ export async function GET() {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
-    // Format preview URL with poster base if relative
-    const candidates = (data || []).map((c) => ({
+    const mapRow = (c: Record<string, unknown>) => ({
       ...c,
       preview_url: withPreviewCacheBust(c.preview_url as string | null, posterUrl),
-    }));
+    });
+
+    const candidates = (data || []).map(mapRow);
+
+    const { data: readyData } = await supabase
+      .from('discovery_candidates')
+      .select('*')
+      .in('status', ['queued', 'rendering', 'approved', 'failed'])
+      .order('created_at', { ascending: false })
+      .limit(20);
+
+    const ready = (readyData || []).map(mapRow);
 
     return NextResponse.json({
       success: true,
       candidates,
+      ready,
       count: candidates.length,
     });
   } catch (err: unknown) {

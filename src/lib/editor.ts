@@ -12,7 +12,65 @@ export type MediaAsset = {
   kind: MediaKind;
   /** Revoke object URL on remove/unmount (blob: imports only) */
   revokeOnClear?: boolean;
+  /** Template editor slot — swapped for the real Discover render at process time */
+  templateSlot?: 'dynamic_clip';
 };
+
+/** Stable Media id for the Discover render stand-in in template mode. */
+export const DYNAMIC_CLIP_ASSET_ID = 'template-dynamic-clip';
+export const DYNAMIC_CLIP_PLACEHOLDER_URL = '/templates/dynamic-clip-placeholder.mp4';
+export const DYNAMIC_CLIP_PLACEHOLDER_NAME = 'Dynamic clip (render placeholder)';
+
+export async function loadDynamicClipPlaceholder(): Promise<MediaAsset> {
+  const meta = await loadVideoMetaFromUrl(
+    DYNAMIC_CLIP_PLACEHOLDER_URL,
+    DYNAMIC_CLIP_PLACEHOLDER_NAME
+  );
+  return {
+    id: DYNAMIC_CLIP_ASSET_ID,
+    name: DYNAMIC_CLIP_PLACEHOLDER_NAME,
+    url: DYNAMIC_CLIP_PLACEHOLDER_URL,
+    duration: meta.duration || 30,
+    width: meta.width || 1080,
+    height: meta.height || 1920,
+    kind: 'video',
+    revokeOnClear: false,
+    templateSlot: 'dynamic_clip',
+  };
+}
+
+/** True when the Dynamic VIDEO stand-in is in Media (MP3 alone does not count). */
+export function hasDynamicClipPlaceholder(assets: MediaAsset[]): boolean {
+  return assets.some(
+    (a) =>
+      a.kind === 'video' &&
+      (a.id === DYNAMIC_CLIP_ASSET_ID || a.templateSlot === 'dynamic_clip')
+  );
+}
+
+/**
+ * Ensure the Dynamic VIDEO placeholder is in Media.
+ * Stripped Dynamic MP3 is also tagged `dynamic_clip` for Save exclusion, but it
+ * must not prevent re-adding the MP4 — otherwise Media only shows the audio.
+ */
+export async function ensureDynamicClipPlaceholder(
+  assets: MediaAsset[]
+): Promise<MediaAsset[]> {
+  const tagged = assets.map((a) => {
+    const name = (a.name || '').toLowerCase().replace(/[_-]+/g, ' ');
+    const looksDynamic =
+      a.id === DYNAMIC_CLIP_ASSET_ID ||
+      a.templateSlot === 'dynamic_clip' ||
+      name.includes('dynamic clip') ||
+      name.includes('render placeholder');
+    return looksDynamic ? { ...a, templateSlot: 'dynamic_clip' as const } : a;
+  });
+  if (hasDynamicClipPlaceholder(tagged)) {
+    return tagged;
+  }
+  const placeholder = await loadDynamicClipPlaceholder();
+  return [placeholder, ...tagged];
+}
 
 export function isAudioFile(file: File): boolean {
   if (file.type.startsWith('audio/')) return true;
@@ -116,6 +174,157 @@ export function captionAtTime(
 export function timelineDuration(clips: TimelineClip[]): number {
   if (clips.length === 0) return 0;
   return Math.max(0, ...clips.map(clipEnd));
+}
+
+/** Normalize asset names for Dynamic stand-in matching. */
+export function normalizeAssetName(name: string): string {
+  return (name || '').toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** True when this media is the Discover dynamic-clip stand-in (video or stripped audio). */
+export function isDynamicClipAsset(asset: MediaAsset | undefined | null): boolean {
+  if (!asset) return false;
+  if (asset.templateSlot === 'dynamic_clip' || asset.id === DYNAMIC_CLIP_ASSET_ID) {
+    return true;
+  }
+  const name = normalizeAssetName(asset.name || '');
+  const url = (asset.url || '').toLowerCase();
+  return (
+    name.includes('dynamic clip') ||
+    name.includes('render placeholder') ||
+    // Stripped from placeholder: "Dynamic_clip_render_placeholder_.mp3"
+    /^dynamic clip/.test(name) ||
+    url.includes('dynamic-clip-placeholder')
+  );
+}
+
+/** True when this timeline clip is the Discover dynamic-clip stand-in. */
+export function isDynamicClipClip(
+  clip: TimelineClip,
+  assets: MediaAsset[]
+): boolean {
+  if (clip.assetId === DYNAMIC_CLIP_ASSET_ID) return true;
+  const asset = assets.find((a) => a.id === clip.assetId);
+  return isDynamicClipAsset(asset);
+}
+
+/**
+ * Bumper-only timeline for Save template.
+ *
+ * Dynamic clip marks where the Discover moment will be inserted at Process time.
+ * Anything that is the Dynamic stand-in (video or its stripped audio) is dropped.
+ * Bumper length is driven by bumper VIDEO only — A-lane MP3 is trimmed to match,
+ * so a long leftover Dynamic MP3 can never stretch intro.mp4 back to ~30s.
+ */
+export function bumperClipsForTemplateExport(
+  clips: TimelineClip[],
+  assets: MediaAsset[]
+): TimelineClip[] {
+  const assetById = new Map(assets.map((a) => [a.id, a]));
+  const isDynamicVideo = (c: TimelineClip) => {
+    if (c.assetId === DYNAMIC_CLIP_ASSET_ID) return true;
+    const a = assetById.get(c.assetId);
+    return a?.kind === 'video' && isDynamicClipAsset(a);
+  };
+
+  const dynamicStarts = clips.filter(isDynamicVideo).map((c) => c.start);
+  // If Dynamic is on the timeline, prefer material that starts at/before it
+  // (classic intro bumper). Overlays stacked on Dynamic still export as bumper.
+  const slotStart =
+    dynamicStarts.length > 0 ? Math.min(...dynamicStarts) : Number.POSITIVE_INFINITY;
+
+  const candidates = clips
+    // Drop only the Dynamic VIDEO stand-in; audio clips on audio lanes that overlap
+    // the bumper will be trimmed to match the bumper video length (see below).
+    .filter((c) => !isDynamicVideo(c))
+    // Keep bumper clips that begin at or before the Dynamic slot (overlays OK).
+    .filter((c) => c.start <= slotStart + 0.05)
+    .map((c) => ({ ...c }))
+    .sort((a, b) => a.start - b.start || a.lane - b.lane);
+
+  if (candidates.length === 0) return [];
+
+  const isBumperVideo = (c: TimelineClip) => {
+    const a = assetById.get(c.assetId);
+    return a?.kind === 'video' && !isDynamicClipAsset(a);
+  };
+
+  const bumperVideos = candidates.filter(isBumperVideo);
+  if (bumperVideos.length === 0) return [];
+
+  // Bumper window = span of bumper video on the timeline (before packing).
+  const bumperOrigin = Math.min(...bumperVideos.map((c) => c.start));
+  const bumperEnd = Math.max(...bumperVideos.map((c) => clipEnd(c)));
+  // Prefer the bumper video's own end so overlay-at-0 Dynamic doesn't zero the window.
+  const hardEnd = Math.max(bumperOrigin + 0.05, bumperEnd);
+
+  const kept = candidates
+    .map((c) => {
+      const start = Math.max(c.start, bumperOrigin);
+      if (start >= hardEnd - 0.02) return null;
+      const end = Math.min(clipEnd(c), hardEnd);
+      const dur = end - start;
+      if (dur < 0.05) return null;
+      const inShift = start - c.start;
+      return {
+        ...c,
+        start,
+        inPoint: c.inPoint + inShift,
+        outPoint: c.inPoint + inShift + dur,
+      };
+    })
+    .filter((c): c is TimelineClip => c != null);
+
+  if (kept.length === 0) return [];
+
+  // Pack to the shortest span that covers remaining bumper clips (no trailing
+  // empty timeline from a removed Dynamic clip / long MP3).
+  const minStart = Math.min(...kept.map((c) => c.start));
+  const shifted = kept.map((c) => ({
+    ...c,
+    start: Math.max(0, c.start - minStart),
+  }));
+
+  // Per-lane: close gaps but do not stretch past each clip's own media duration.
+  const byLane = new Map<number, TimelineClip[]>();
+  for (const clip of shifted) {
+    const list = byLane.get(clip.lane) || [];
+    list.push(clip);
+    byLane.set(clip.lane, list);
+  }
+
+  const packed: TimelineClip[] = [];
+  for (const [, laneClips] of byLane) {
+    laneClips.sort((a, b) => a.start - b.start);
+    let cursor = 0;
+    for (const clip of laneClips) {
+      const dur = Math.max(0.05, clip.outPoint - clip.inPoint);
+      // Preserve intentional overlap timing when clips already overlap near 0.
+      const start = clip.start <= 0.05 ? 0 : Math.max(cursor, clip.start);
+      packed.push({ ...clip, start });
+      cursor = Math.max(cursor, start + dur);
+    }
+  }
+
+  // Cap export length to bumper VIDEO end (ignore longer A-lane MP3).
+  const videoEnds = packed
+    .filter((c) => isBumperVideo(c))
+    .map((c) => c.start + Math.max(0.05, c.outPoint - c.inPoint));
+  const maxEnd =
+    videoEnds.length > 0
+      ? Math.max(...videoEnds)
+      : Math.max(
+          ...packed.map((c) => c.start + Math.max(0.05, c.outPoint - c.inPoint))
+        );
+
+  return packed
+    .map((c) => {
+      const dur = Math.max(0.05, c.outPoint - c.inPoint);
+      if (c.start >= maxEnd - 0.02) return null;
+      if (c.start + dur <= maxEnd + 0.001) return c;
+      return { ...c, outPoint: c.inPoint + Math.max(0.05, maxEnd - c.start) };
+    })
+    .filter((c): c is TimelineClip => c != null);
 }
 
 export function laneEnd(clips: TimelineClip[], lane: number): number {
