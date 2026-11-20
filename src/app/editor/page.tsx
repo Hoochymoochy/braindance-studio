@@ -66,7 +66,9 @@ import {
   resolveAudioPlayhead,
   resolvePlayhead,
   resolveVideoPlayhead,
+  bumperCaptionsForTemplateExport,
   bumperClipsForTemplateExport,
+  planBumperTemplateExport,
   isDynamicClipAsset,
   timelineDuration,
   timelineTickStep,
@@ -606,6 +608,7 @@ export default function EditorPage() {
           duration: a.duration,
           width: a.width,
           height: a.height,
+          ...(a.templateSlot ? { templateSlot: a.templateSlot } : {}),
         })),
       });
 
@@ -2080,7 +2083,7 @@ export default function EditorPage() {
         requestAnimationFrame(() => syncMediaToPlayhead(playheadRef.current));
         setProjectStatus(
           fromDynamic
-            ? `Dynamic MP3 on A1 — only this audio plays (Dynamic MP4 stays muted)`
+            ? `Dynamic audio timing on A1 — Process uses the real Discover moment’s MP3/MP4 (not this placeholder strip)`
             : templateMode
               ? `Bumper MP3 on A1 (${formatTimecode(useDur)}) — Save template to bake it into the intro`
               : `Stripped audio from “${asset.name}” — on A1`
@@ -2088,7 +2091,7 @@ export default function EditorPage() {
       } else {
         setProjectStatus(
           fromDynamic
-            ? `Dynamic MP3 in Media — drag it under the Dynamic clip on an Audio lane`
+            ? `Dynamic MP3 in Media — timing only; Process swaps in the downloaded moment audio`
             : `Stripped audio from “${asset.name}” — drag the MP3 to an Audio lane`
         );
       }
@@ -2117,11 +2120,17 @@ export default function EditorPage() {
 
     let audioCtx: AudioContext | null = null;
     try {
-      // Template save: export bumper only — never bake the Dynamic clip stand-in
-      // (video) or audio stripped from that placeholder.
+      // Template save: export bumper only — never bake the Dynamic stand-in
+      // (placeholder video or Dynamic MP3). Process applies those from the project.
+      const bumperPlan = saveAsIntro
+        ? planBumperTemplateExport(clipsRef.current, assetsRef.current)
+        : null;
       const clipsNow = saveAsIntro
-        ? bumperClipsForTemplateExport(clipsRef.current, assetsRef.current)
+        ? bumperPlan?.clips ?? bumperClipsForTemplateExport(clipsRef.current, assetsRef.current)
         : clipsRef.current;
+      const captionsNow = saveAsIntro
+        ? bumperCaptionsForTemplateExport(captionsRef.current, bumperPlan)
+        : captionsRef.current;
       if (saveAsIntro && clipsNow.length === 0) {
         throw new Error(
           'Add your own bumper video/MP3 (not the Dynamic clip), then Save template. Dynamic clip is only a Process placeholder.'
@@ -2237,7 +2246,7 @@ export default function EditorPage() {
           drawVideo.pause();
           loadedAssetId = null;
         }
-        const cap = captionAtTime(captionsRef.current, timelineT);
+        const cap = captionAtTime(captionsNow, timelineT);
         if (cap?.text.trim()) {
           drawHookOverlay(ctx, w, h, {
             text: cap.text,
@@ -2359,7 +2368,7 @@ export default function EditorPage() {
           window.history.replaceState({}, '', `/editor?${qs.toString()}`);
         }
         setProjectStatus(
-          'Template saved — bumper only. Dynamic clip is replaced by the real moment on Process.'
+          'Template saved — bumper baked; Process uses your Dynamic audio + hook style from this project.'
         );
         if (ext !== 'mp4') {
           setError(
@@ -2809,7 +2818,7 @@ export default function EditorPage() {
                           <p className="text-[9px] text-fuchsia-300/90 mt-0.5">
                             {asset.kind === 'audio'
                               ? 'Dynamic MP3 — use on A under Dynamic (excluded from bumper Save)'
-                              : 'Stand-in for Discover — strip audio or drag to a V lane'}
+                              : 'Stand-in for layout — Process replaces with the real moment MP4/MP3'}
                           </p>
                         ) : (
                           <p className="text-[9px] text-violet-300/80 mt-0.5">

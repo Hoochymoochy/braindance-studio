@@ -208,19 +208,33 @@ export function isDynamicClipClip(
   return isDynamicClipAsset(asset);
 }
 
+export type BumperExportPlan = {
+  clips: TimelineClip[];
+  /** Original timeline start of the bumper window (before packing). */
+  origin: number;
+  /** Original timeline end of the bumper window (before packing). */
+  hardEnd: number;
+  /** Subtracted from clip/caption starts when packing to t=0. */
+  packOrigin: number;
+};
+
 /**
  * Bumper-only timeline for Save template.
  *
  * Dynamic clip marks where the Discover moment will be inserted at Process time.
- * Anything that is the Dynamic stand-in (video or its stripped audio) is dropped.
- * Bumper length is driven by bumper VIDEO only — A-lane MP3 is trimmed to match,
- * so a long leftover Dynamic MP3 can never stretch intro.mp4 back to ~30s.
+ * Dynamic stand-ins (placeholder video AND Dynamic MP3) are dropped — Process
+ * applies those from the bound project. Bumper length is driven by bumper VIDEO.
  */
-export function bumperClipsForTemplateExport(
+export function planBumperTemplateExport(
   clips: TimelineClip[],
   assets: MediaAsset[]
-): TimelineClip[] {
+): BumperExportPlan | null {
   const assetById = new Map(assets.map((a) => [a.id, a]));
+  const isDynamicClip = (c: TimelineClip) => {
+    if (c.assetId === DYNAMIC_CLIP_ASSET_ID) return true;
+    const a = assetById.get(c.assetId);
+    return isDynamicClipAsset(a);
+  };
   const isDynamicVideo = (c: TimelineClip) => {
     if (c.assetId === DYNAMIC_CLIP_ASSET_ID) return true;
     const a = assetById.get(c.assetId);
@@ -234,15 +248,14 @@ export function bumperClipsForTemplateExport(
     dynamicStarts.length > 0 ? Math.min(...dynamicStarts) : Number.POSITIVE_INFINITY;
 
   const candidates = clips
-    // Drop only the Dynamic VIDEO stand-in; audio clips on audio lanes that overlap
-    // the bumper will be trimmed to match the bumper video length (see below).
-    .filter((c) => !isDynamicVideo(c))
+    // Drop Dynamic video + Dynamic MP3 — Process uses project layout for those.
+    .filter((c) => !isDynamicClip(c))
     // Keep bumper clips that begin at or before the Dynamic slot (overlays OK).
     .filter((c) => c.start <= slotStart + 0.05)
     .map((c) => ({ ...c }))
     .sort((a, b) => a.start - b.start || a.lane - b.lane);
 
-  if (candidates.length === 0) return [];
+  if (candidates.length === 0) return null;
 
   const isBumperVideo = (c: TimelineClip) => {
     const a = assetById.get(c.assetId);
@@ -250,7 +263,7 @@ export function bumperClipsForTemplateExport(
   };
 
   const bumperVideos = candidates.filter(isBumperVideo);
-  if (bumperVideos.length === 0) return [];
+  if (bumperVideos.length === 0) return null;
 
   // Bumper window = span of bumper video on the timeline (before packing).
   const bumperOrigin = Math.min(...bumperVideos.map((c) => c.start));
@@ -275,14 +288,14 @@ export function bumperClipsForTemplateExport(
     })
     .filter((c): c is TimelineClip => c != null);
 
-  if (kept.length === 0) return [];
+  if (kept.length === 0) return null;
 
   // Pack to the shortest span that covers remaining bumper clips (no trailing
   // empty timeline from a removed Dynamic clip / long MP3).
-  const minStart = Math.min(...kept.map((c) => c.start));
+  const packOrigin = Math.min(...kept.map((c) => c.start));
   const shifted = kept.map((c) => ({
     ...c,
-    start: Math.max(0, c.start - minStart),
+    start: Math.max(0, c.start - packOrigin),
   }));
 
   // Per-lane: close gaps but do not stretch past each clip's own media duration.
@@ -317,7 +330,7 @@ export function bumperClipsForTemplateExport(
           ...packed.map((c) => c.start + Math.max(0.05, c.outPoint - c.inPoint))
         );
 
-  return packed
+  const clipsOut = packed
     .map((c) => {
       const dur = Math.max(0.05, c.outPoint - c.inPoint);
       if (c.start >= maxEnd - 0.02) return null;
@@ -325,6 +338,47 @@ export function bumperClipsForTemplateExport(
       return { ...c, outPoint: c.inPoint + Math.max(0.05, maxEnd - c.start) };
     })
     .filter((c): c is TimelineClip => c != null);
+
+  if (clipsOut.length === 0) return null;
+  return {
+    clips: clipsOut,
+    origin: bumperOrigin,
+    hardEnd,
+    packOrigin,
+  };
+}
+
+export function bumperClipsForTemplateExport(
+  clips: TimelineClip[],
+  assets: MediaAsset[]
+): TimelineClip[] {
+  return planBumperTemplateExport(clips, assets)?.clips ?? [];
+}
+
+/**
+ * Remap captions that sit on the bumper window onto the packed bumper timeline
+ * so Save template burns them at the correct times (not the pre-pack starts).
+ */
+export function bumperCaptionsForTemplateExport(
+  captions: CaptionClip[],
+  plan: BumperExportPlan | null
+): CaptionClip[] {
+  if (!plan || captions.length === 0) return [];
+  const { origin, hardEnd, packOrigin } = plan;
+  const out: CaptionClip[] = [];
+  for (const cap of captions) {
+    const capEnd = captionEnd(cap);
+    const start = Math.max(cap.start, origin);
+    const end = Math.min(capEnd, hardEnd);
+    const dur = end - start;
+    if (dur < 0.05) continue;
+    out.push({
+      ...cap,
+      start: Math.max(0, start - packOrigin),
+      duration: dur,
+    });
+  }
+  return out;
 }
 
 export function laneEnd(clips: TimelineClip[], lane: number): number {

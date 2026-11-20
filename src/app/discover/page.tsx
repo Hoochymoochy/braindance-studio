@@ -9,8 +9,6 @@ import {
   Loader2,
   Pencil,
   Plus,
-  RefreshCw,
-  Sparkles,
   Square,
   Trash2,
   Type,
@@ -195,11 +193,11 @@ export default function DiscoverPage() {
       if (cancelled) return;
       if (done) {
         setMessage(
-          `Finished ${done} render${done === 1 ? '' : 's'} — open Clips to preview & download.`
+          `${done} ready in Clips`
         );
       }
       if (failed) {
-        setError(`${failed} render${failed === 1 ? '' : 's'} failed.`);
+        setError(`${failed} failed`);
       }
       setPollingIds(still);
     };
@@ -220,14 +218,6 @@ export default function DiscoverPage() {
       return next;
     });
     setFocusId(id);
-  };
-
-  const selectAll = () => {
-    setSelectedIds(new Set(candidates.map((c) => c.id)));
-  };
-
-  const clearSelection = () => {
-    setSelectedIds(new Set());
   };
 
   const removeFromDeck = (ids: string[]) => {
@@ -277,7 +267,7 @@ export default function DiscoverPage() {
         setPollingIds((prev) => Array.from(new Set([...prev, ...okIds])));
         removeFromDeck(okIds);
         setMessage(
-          `Queued ${okIds.length} moment${okIds.length === 1 ? '' : 's'} for header + intro render…`
+          `Queued ${okIds.length}`
         );
       }
       if (failures.length) {
@@ -286,10 +276,6 @@ export default function DiscoverPage() {
     } finally {
       setActing(false);
     }
-  };
-
-  const processSelected = async () => {
-    await processIds(candidates.filter((c) => selectedIds.has(c.id)).map((c) => c.id));
   };
 
   const declineFocused = async (reason: 'clip_bad' | 'caption_bad') => {
@@ -324,84 +310,48 @@ export default function DiscoverPage() {
 
   return (
     <div className="mx-auto flex flex-1 flex-col max-w-5xl w-full p-4 sm:p-6 space-y-6">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-violet-400" />
-            <span>Discover</span>
-          </h1>
-          <p className="text-xs text-gray-400 mt-1">
-            Build multiple templates, multi-select moments, then process.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            void load();
-            void loadTemplateStatus();
-          }}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-[#252538] bg-[#181824] px-3 py-2 text-xs font-semibold text-gray-200 hover:border-violet-500/40 disabled:opacity-50"
-        >
-          {loading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <RefreshCw className="h-3.5 w-3.5" />
-          )}
-          Refresh
-        </button>
-      </div>
-
       <section className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-xs font-bold uppercase tracking-wider text-gray-300 flex items-center gap-1.5">
-              <LayoutTemplate className="h-3.5 w-3.5 text-fuchsia-300" />
-              Templates
-            </h2>
-            <p className="text-[11px] text-gray-500 mt-1">
-              Active templates are used on Process. Create as many layouts as you want.
-            </p>
-          </div>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
+            <LayoutTemplate className="h-5 w-5 text-fuchsia-300" />
+            Templates
+          </h2>
           <button
             type="button"
             disabled={creatingTemplate}
             onClick={() => void createTemplate()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-fuchsia-600/90 px-3 py-2 text-xs font-semibold text-white hover:bg-fuchsia-500 disabled:opacity-50"
+            title="Add template"
+            aria-label="Add template"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#252538] text-gray-300 hover:border-fuchsia-500/40 hover:text-fuchsia-200 disabled:opacity-50"
           >
             {creatingTemplate ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4" />
             )}
-            Add template
           </button>
         </div>
 
         {templatesLoading ? (
           <p className="text-xs text-gray-500 flex items-center gap-1.5">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            Loading templates…
+            Loading…
           </p>
         ) : templates.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-fuchsia-500/35 bg-fuchsia-600/10 px-4 py-4">
-            <p className="text-sm font-semibold text-fuchsia-100">No templates yet</p>
-            <p className="text-xs text-fuchsia-100/70 mt-1">
-              Add a template, build bumper + dynamic clip in the editor, then Save template.
-            </p>
-          </div>
+          <p className="text-sm text-gray-500">No templates yet. Hit + to add one.</p>
         ) : (
           <ul className="space-y-2">
             {templates.map((t) => (
               <li
                 key={t.id}
-                className="flex flex-wrap items-center gap-2 rounded-xl border border-[#252538] bg-[#181824] px-3 py-2.5"
+                className="flex items-center gap-2 rounded-xl border border-[#252538] bg-[#181824] px-3 py-2.5"
               >
                 <button
                   type="button"
                   onClick={() => void toggleTemplateActive(t)}
                   className="shrink-0 text-fuchsia-300"
-                  title={t.active ? 'Active for Process — click to disable' : 'Click to activate'}
+                  title={t.active ? 'Active — click to turn off' : 'Click to activate'}
+                  aria-label={t.active ? 'Deactivate template' : 'Activate template'}
                 >
                   {t.active ? (
                     <CheckSquare className="h-4 w-4" />
@@ -409,27 +359,29 @@ export default function DiscoverPage() {
                     <Square className="h-4 w-4 text-gray-500" />
                   )}
                 </button>
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-semibold text-white truncate">{t.name}</p>
-                  <p className="text-[10px] text-gray-500">
-                    {t.ready ? 'Ready' : 'Not saved yet'}
-                    {t.active ? ' · active' : ' · off'}
-                  </p>
-                </div>
+                <p
+                  className={`min-w-0 flex-1 truncate text-sm font-semibold ${
+                    t.active ? 'text-white' : 'text-gray-400'
+                  }`}
+                >
+                  {t.name}
+                </p>
                 <Link
                   href={templateEditorHref(t)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-fuchsia-500/35 bg-fuchsia-600/15 px-2.5 py-1.5 text-[11px] font-semibold text-fuchsia-100 hover:bg-fuchsia-600/25"
+                  title="Edit template"
+                  aria-label={`Edit ${t.name}`}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-fuchsia-500/35 bg-fuchsia-600/15 text-fuchsia-100 hover:bg-fuchsia-600/25"
                 >
-                  <Pencil className="h-3 w-3" />
-                  Edit
+                  <Pencil className="h-3.5 w-3.5" />
                 </Link>
                 <button
                   type="button"
                   onClick={() => void deleteTemplate(t)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 px-2 py-1.5 text-[11px] text-red-200 hover:bg-red-500/10"
                   title="Delete template"
+                  aria-label={`Delete ${t.name}`}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-500/30 text-red-200 hover:bg-red-500/10"
                 >
-                  <Trash2 className="h-3 w-3" />
+                  <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </li>
             ))}
@@ -453,54 +405,14 @@ export default function DiscoverPage() {
         {loading && candidates.length === 0 ? (
           <div className="flex h-64 items-center justify-center text-gray-400 text-sm gap-2">
             <Loader2 className="h-4 w-4 animate-spin" />
-            Loading candidates…
+            Loading…
           </div>
         ) : candidates.length === 0 ? (
-          <div className="flex h-64 flex-col items-center justify-center gap-2 text-center px-6">
-            <p className="text-sm text-gray-300">No clips awaiting review.</p>
-            <p className="text-xs text-gray-500">
-              Braindance sync will enqueue fresh sets; check back after the discovery worker runs.
-            </p>
+          <div className="flex h-64 items-center justify-center text-sm text-gray-400">
+            No moments to review.
           </div>
         ) : (
           <>
-            <div className="border-b border-[#1e1e2d] px-4 py-3 flex flex-wrap items-center gap-2 justify-between">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={selectAll}
-                  className="text-[11px] font-semibold text-violet-300 hover:text-violet-200"
-                >
-                  Select all
-                </button>
-                <span className="text-gray-600">·</span>
-                <button
-                  type="button"
-                  onClick={clearSelection}
-                  disabled={selectedCount === 0}
-                  className="text-[11px] font-semibold text-gray-400 hover:text-gray-200 disabled:opacity-40"
-                >
-                  Clear
-                </button>
-                <span className="text-[11px] text-gray-500">
-                  {selectedCount} selected · {candidates.length} total
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={acting || selectedCount === 0}
-                onClick={() => void processSelected()}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600/90 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-              >
-                {acting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Check className="h-3.5 w-3.5" />
-                )}
-                Process selected ({selectedCount})
-              </button>
-            </div>
-
             <ul className="max-h-72 overflow-y-auto divide-y divide-[#1e1e2d]">
               {candidates.map((c) => {
                 const selected = selectedIds.has(c.id);
@@ -510,7 +422,7 @@ export default function DiscoverPage() {
                     <button
                       type="button"
                       onClick={() => toggleSelect(c.id)}
-                      className={`w-full text-left px-4 py-3 flex gap-3 transition ${
+                      className={`w-full text-left px-4 py-3 flex items-center gap-3 transition ${
                         selected
                           ? 'bg-violet-600/20'
                           : focused
@@ -518,22 +430,19 @@ export default function DiscoverPage() {
                             : 'hover:bg-[#181824]/80'
                       }`}
                     >
-                      <span className="mt-0.5 shrink-0 text-violet-300">
+                      <span className="shrink-0 text-violet-300">
                         {selected ? (
                           <CheckSquare className="h-4 w-4" />
                         ) : (
                           <Square className="h-4 w-4 text-gray-500" />
                         )}
                       </span>
-                      <span className="min-w-0 flex-1 space-y-0.5">
-                        <span className="block text-[10px] font-mono text-gray-500">
-                          {c.start_time} → {c.end_time}
-                        </span>
-                        <span className="block text-xs font-semibold text-white truncate">
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-semibold text-white truncate">
                           {c.caption || c.title || 'Untitled moment'}
                         </span>
-                        <span className="block text-[11px] text-gray-500 truncate">
-                          {c.title}
+                        <span className="block text-[11px] font-mono text-gray-500">
+                          {c.start_time} → {c.end_time}
                         </span>
                       </span>
                     </button>
@@ -563,14 +472,9 @@ export default function DiscoverPage() {
                   )}
                 </div>
                 <div className="border-t border-[#1e1e2d] p-4 space-y-3">
-                  <div>
-                    <p className="text-[10px] uppercase tracking-wider text-gray-500 mb-1">
-                      Previewing · {current.start_time} → {current.end_time}
-                    </p>
-                    <p className="text-sm font-semibold text-white">
-                      {current.caption || current.title || 'Untitled moment'}
-                    </p>
-                  </div>
+                  <p className="text-sm font-semibold text-white">
+                    {current.caption || current.title || 'Untitled moment'}
+                  </p>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -591,9 +495,7 @@ export default function DiscoverPage() {
                       ) : (
                         <Check className="h-3.5 w-3.5" />
                       )}
-                      {selectedCount > 1
-                        ? `Process ${selectedCount} selected`
-                        : 'Process this moment'}
+                      {selectedCount > 1 ? `Process (${selectedCount})` : 'Process'}
                     </button>
                     <button
                       type="button"
@@ -602,7 +504,7 @@ export default function DiscoverPage() {
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50"
                     >
                       <X className="h-3.5 w-3.5" />
-                      Bad clip
+                      Bad
                     </button>
                     <button
                       type="button"
@@ -611,7 +513,7 @@ export default function DiscoverPage() {
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs font-semibold text-amber-100 hover:bg-amber-500/20 disabled:opacity-50"
                     >
                       <Type className="h-3.5 w-3.5" />
-                      Rewrite caption
+                      Rewrite
                     </button>
                   </div>
                   {pollingIds.length > 0 && (

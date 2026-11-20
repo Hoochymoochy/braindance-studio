@@ -1,13 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  CheckCircle2,
   Download,
-  Film,
   Loader2,
-  RefreshCw,
 } from 'lucide-react';
 import type { DiscoveryCandidate } from '@/types';
 
@@ -16,6 +13,14 @@ type VariantOption = {
   name: string;
   template_id?: string | null;
   url?: string;
+};
+
+type QueueItem = {
+  id: string;
+  clipId: string | null;
+  title: string;
+  status: 'ready' | 'processing' | 'failed';
+  candidate: DiscoveryCandidate;
 };
 
 function clipDownloadHref(clipId: string, variant: string) {
@@ -40,6 +45,11 @@ function variantsForClip(c: DiscoveryCandidate): VariantOption[] {
   return fallback;
 }
 
+function shortTitle(c: DiscoveryCandidate): string {
+  const text = (c.caption || c.title || 'Untitled clip').trim();
+  return text.length > 72 ? `${text.slice(0, 69)}…` : text;
+}
+
 function isReadyClip(c: DiscoveryCandidate): boolean {
   return c.status === 'queued' && Boolean(c.clip_id) && variantsForClip(c).length > 0;
 }
@@ -52,7 +62,6 @@ function isRecentFailedClip(c: DiscoveryCandidate): boolean {
   if (c.status !== 'failed' || !c.error_message) return false;
   const updated = Date.parse(String(c.updated_at || ''));
   if (!Number.isFinite(updated)) return false;
-  // Only show failures from the last 24 hours (ignore old cloud/history noise).
   return Date.now() - updated < 24 * 60 * 60 * 1000;
 }
 
@@ -64,7 +73,7 @@ export default function ClipsPage() {
   const [error, setError] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [previewVariant, setPreviewVariant] = useState<string>('intro');
-  const [lastChecked, setLastChecked] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
 
   const load = useCallback(async (opts?: { quiet?: boolean }) => {
     if (!opts?.quiet) setLoading(true);
@@ -86,7 +95,6 @@ export default function ClipsPage() {
       setProcessing(nextProcessing);
       setFailed(nextFailed);
       setError(null);
-      setLastChecked(new Date().toLocaleTimeString());
       setPreviewId((prev) => {
         if (prev && nextReady.some((c) => c.clip_id === prev)) return prev;
         return nextReady[0]?.clip_id ?? null;
@@ -98,7 +106,6 @@ export default function ClipsPage() {
     }
   }, []);
 
-  // Initial load + background checker while anything is still processing.
   useEffect(() => {
     void load();
   }, [load]);
@@ -120,6 +127,8 @@ export default function ClipsPage() {
     () => (previewClip ? variantsForClip(previewClip) : []),
     [previewClip]
   );
+  const activeVariant =
+    activeVariants.find((v) => v.key === previewVariant) || activeVariants[0] || null;
 
   useEffect(() => {
     if (activeVariants.length === 0) return;
@@ -128,187 +137,232 @@ export default function ClipsPage() {
     }
   }, [activeVariants, previewVariant]);
 
-  return (
-    <div className="mx-auto flex flex-1 flex-col max-w-5xl w-full p-4 sm:p-6 space-y-6">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
-            <Film className="h-5 w-5 text-emerald-400" />
-            <span>Clips</span>
-          </h1>
-          <p className="text-xs text-gray-400 mt-1">
-            Auto-checks render status
-            {lastChecked ? ` · last check ${lastChecked}` : ''}.
-            {processing.length > 0
-              ? ` ${processing.length} still processing…`
-              : ' Ready clips appear below when files exist.'}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-[#252538] bg-[#181824] px-3 py-2 text-xs font-semibold text-gray-200 hover:border-emerald-500/40 disabled:opacity-50"
-        >
-          {loading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <RefreshCw className="h-3.5 w-3.5" />
-          )}
-          Refresh
-        </button>
-      </div>
+  const queueItems = useMemo<QueueItem[]>(() => {
+    const readyItems: QueueItem[] = ready.map((c) => ({
+      id: c.id,
+      clipId: String(c.clip_id || ''),
+      title: shortTitle(c),
+      status: 'ready' as const,
+      candidate: c,
+    }));
+    const processingItems: QueueItem[] = processing.map((c) => ({
+      id: c.id,
+      clipId: c.clip_id ? String(c.clip_id) : null,
+      title: shortTitle(c),
+      status: 'processing' as const,
+      candidate: c,
+    }));
+    const failedItems: QueueItem[] = failed.map((c) => ({
+      id: c.id,
+      clipId: null,
+      title: shortTitle(c),
+      status: 'failed' as const,
+      candidate: c,
+    }));
+    return [...readyItems, ...processingItems, ...failedItems];
+  }, [ready, processing, failed]);
 
+  const selectableReady = useMemo(
+    () => queueItems.filter((q) => q.status === 'ready' && q.clipId),
+    [queueItems]
+  );
+
+  const selectClip = useCallback(
+    (clipId: string) => {
+      const hit = ready.find((c) => c.clip_id === clipId);
+      if (!hit) return;
+      setPreviewId(clipId);
+      const first = variantsForClip(hit)[0];
+      if (first) setPreviewVariant(first.key);
+      // Reset playback when switching clips; keep unmuted so final audio is audible.
+      requestAnimationFrame(() => {
+        const video = videoRef.current;
+        if (!video) return;
+        video.currentTime = 0;
+        void video.play().catch(() => undefined);
+      });
+    },
+    [ready]
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (selectableReady.length === 0) return;
+      e.preventDefault();
+      const idx = Math.max(
+        0,
+        selectableReady.findIndex((q) => q.clipId === activeClipId)
+      );
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? Math.min(selectableReady.length - 1, idx + 1)
+          : Math.max(0, idx - 1);
+      const next = selectableReady[nextIdx];
+      if (next?.clipId) selectClip(next.clipId);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeClipId, selectableReady, selectClip]);
+
+  const downloadHref =
+    activeClipId && activeVariant
+      ? clipDownloadHref(activeClipId, activeVariant.key)
+      : null;
+  const playHref =
+    activeClipId && activeVariant
+      ? clipPlayHref(activeClipId, activeVariant.key)
+      : null;
+
+  return (
+    <div className="mx-auto flex flex-1 flex-col w-full max-w-7xl p-4 sm:p-6 gap-4">
       {error && (
         <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
           {error}
         </div>
       )}
 
-      {processing.length > 0 && (
-        <section className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-2">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-amber-100 flex items-center gap-1.5">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            Processing ({processing.length})
-          </h2>
-          <ul className="space-y-1.5">
-            {processing.map((c) => (
-              <li
-                key={c.id}
-                className="flex items-center justify-between gap-2 rounded-lg bg-black/20 px-3 py-2 text-xs"
-              >
-                <span className="min-w-0 truncate text-amber-50">
-                  <span className="font-mono text-[10px] text-amber-200/70 mr-2">
-                    {c.start_time}
-                  </span>
-                  {c.caption || c.title || 'Untitled'}
-                </span>
-                <span className="shrink-0 text-[10px] uppercase tracking-wider text-amber-200/80">
-                  {c.status}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {loading && ready.length === 0 && processing.length === 0 ? (
-        <div className="flex h-48 items-center justify-center text-gray-400 text-sm gap-2 rounded-2xl border border-[#1e1e2d] bg-[#12121a]">
+      {loading && queueItems.length === 0 ? (
+        <div className="flex h-[28rem] items-center justify-center gap-2 rounded-2xl border border-[#1e1e2d] bg-[#12121a] text-sm text-gray-400">
           <Loader2 className="h-4 w-4 animate-spin" />
-          Checking clips…
+          Loading clips…
         </div>
-      ) : ready.length === 0 ? (
-        <div className="flex h-48 flex-col items-center justify-center gap-2 text-center px-6 rounded-2xl border border-dashed border-[#252538] bg-[#12121a]">
-          <p className="text-sm text-gray-300">No finished clips yet.</p>
+      ) : queueItems.length === 0 ? (
+        <div className="flex h-[28rem] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[#252538] bg-[#12121a] px-6 text-center">
+          <p className="text-sm text-gray-300">No clips yet</p>
           <p className="text-xs text-gray-500">
-            {processing.length > 0
-              ? 'This page keeps checking until renders finish.'
-              : 'Process moments on Discover — they’ll show here when ready.'}
+            Process moments on Discover and they’ll show up here.
           </p>
         </div>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
-          <div className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] overflow-hidden">
-            <div className="relative aspect-[9/16] max-h-[36rem] bg-black mx-auto w-full max-w-sm">
-              {activeClipId && previewVariant ? (
-                <video
-                  key={`${activeClipId}-${previewVariant}`}
-                  src={clipPlayHref(activeClipId, previewVariant)}
-                  className="h-full w-full object-contain"
-                  controls
-                  playsInline
-                  autoPlay
-                  muted
-                  loop
-                />
+        <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)] lg:min-h-[36rem]">
+          {/* Main preview */}
+          <section className="flex min-h-0 flex-col rounded-2xl border border-[#1e1e2d] bg-[#12121a] overflow-hidden">
+            <div className="relative flex flex-1 items-center justify-center bg-[#0a0a0f] min-h-[22rem] p-4 sm:p-6">
+              {playHref ? (
+                <div className="relative mx-auto aspect-[9/16] h-[min(68vh,38rem)] max-w-full overflow-hidden rounded-xl bg-black">
+                  <video
+                    ref={videoRef}
+                    key={`${activeClipId}-${activeVariant?.key || 'none'}`}
+                    src={playHref}
+                    className="h-full w-full bg-black object-contain"
+                    controls
+                    playsInline
+                    autoPlay
+                    loop
+                    preload="metadata"
+                    aria-label="Finished clip preview"
+                  />
+                </div>
               ) : (
-                <div className="flex h-full items-center justify-center text-xs text-gray-500">
-                  Select a clip
+                <div className="flex aspect-[9/16] h-[min(68vh,38rem)] max-w-full items-center justify-center rounded-xl bg-black text-sm text-gray-500">
+                  {previewClip ? 'No rendered file for this template' : 'Select a clip'}
                 </div>
               )}
             </div>
-            {previewClip && activeClipId && (
-              <div className="border-t border-[#1e1e2d] p-4 space-y-3">
-                <div>
-                  <p className="text-[10px] uppercase tracking-wider text-gray-500 mb-1">
-                    {previewClip.start_time} → {previewClip.end_time}
-                    {activeVariants.find((v) => v.key === previewVariant)?.name
-                      ? ` · ${activeVariants.find((v) => v.key === previewVariant)?.name}`
-                      : ''}
-                  </p>
-                  <p className="text-sm font-semibold text-white">
-                    {previewClip.caption || previewClip.title || 'Untitled clip'}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {activeVariants.map((v) => (
+
+            <div className="border-t border-[#1e1e2d] p-4 sm:p-5 space-y-4">
+              <div>
+                <p className="text-base font-semibold text-white leading-snug">
+                  {previewClip
+                    ? previewClip.caption || previewClip.title || 'Untitled clip'
+                    : 'No clip selected'}
+                </p>
+                {previewClip?.title &&
+                  previewClip.caption &&
+                  previewClip.title !== previewClip.caption && (
+                    <p className="mt-1 text-xs text-gray-500 truncate">{previewClip.title}</p>
+                  )}
+              </div>
+
+              {downloadHref ? (
+                <a
+                  href={downloadHref}
+                  className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-500"
+                >
+                  <Download className="h-4 w-4" />
+                  Download Clip
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  title="Rendered file unavailable"
+                  className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-xl border border-[#252538] bg-[#181824] px-4 py-2.5 text-sm font-semibold text-gray-500 opacity-60"
+                >
+                  <Download className="h-4 w-4" />
+                  Download Clip
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* Clip queue */}
+          <aside className="flex min-h-0 flex-col rounded-2xl border border-[#1e1e2d] bg-[#12121a] overflow-hidden max-h-[40rem] lg:max-h-none">
+            <div className="flex items-center justify-between gap-2 border-b border-[#1e1e2d] px-4 py-3">
+              <h2 className="text-sm font-semibold text-white">Your Clips</h2>
+              <span className="rounded-full border border-[#252538] bg-[#181824] px-2 py-0.5 text-[11px] font-medium text-gray-400">
+                {queueItems.length}
+              </span>
+            </div>
+            <ul className="flex-1 overflow-y-auto divide-y divide-[#1e1e2d]">
+              {queueItems.map((item) => {
+                const selected =
+                  item.status === 'ready' &&
+                  Boolean(item.clipId) &&
+                  item.clipId === activeClipId;
+                const canSelect = item.status === 'ready' && Boolean(item.clipId);
+                return (
+                  <li key={item.id}>
                     <button
-                      key={`preview-${v.key}`}
                       type="button"
-                      onClick={() => setPreviewVariant(v.key)}
-                      className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold border transition ${
-                        previewVariant === v.key
-                          ? 'border-emerald-500/50 bg-emerald-600/25 text-emerald-100'
-                          : 'border-[#252538] text-gray-400 hover:text-white'
+                      disabled={!canSelect}
+                      onClick={() => {
+                        if (item.clipId) selectClip(item.clipId);
+                      }}
+                      className={`w-full text-left px-3 py-3 transition disabled:cursor-default ${
+                        selected
+                          ? 'bg-violet-600/20'
+                          : canSelect
+                            ? 'hover:bg-[#181824]'
+                            : 'opacity-80'
                       }`}
                     >
-                      Preview {v.name}
+                      <span className="block min-w-0">
+                        <span className="flex items-center gap-2">
+                          {item.status === 'processing' && (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-300" />
+                          )}
+                          <span className="truncate text-sm font-medium text-white">
+                            {item.title}
+                          </span>
+                        </span>
+                        {item.status === 'failed' && item.candidate.error_message && (
+                          <span className="mt-1 block text-[11px] text-red-300/80 line-clamp-2">
+                            {item.candidate.error_message}
+                          </span>
+                        )}
+                      </span>
                     </button>
-                  ))}
-                  {activeVariants.map((v) => (
-                    <a
-                      key={`dl-${v.key}`}
-                      href={clipDownloadHref(activeClipId, v.key)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-fuchsia-500/35 bg-fuchsia-600/15 px-2.5 py-1.5 text-[11px] font-semibold text-fuchsia-100 hover:bg-fuchsia-600/25"
-                    >
-                      <Download className="h-3 w-3" />
-                      {v.name}
-                    </a>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <ul className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] divide-y divide-[#1e1e2d] max-h-[40rem] overflow-y-auto">
-            {ready.map((c) => {
-              const clipId = String(c.clip_id || '');
-              const selected = clipId === activeClipId;
-              const names = variantsForClip(c)
-                .map((v) => v.name)
-                .join(' · ');
-              return (
-                <li key={c.id}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPreviewId(clipId);
-                      const first = variantsForClip(c)[0];
-                      if (first) setPreviewVariant(first.key);
-                    }}
-                    className={`w-full text-left px-3 py-3 transition ${
-                      selected ? 'bg-emerald-600/15' : 'hover:bg-[#181824]'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5 text-[10px] text-emerald-300/90">
-                      <CheckCircle2 className="h-3 w-3" />
-                      Ready · {c.start_time} → {c.end_time}
-                    </span>
-                    <span className="block text-xs font-semibold text-white truncate mt-0.5">
-                      {c.caption || c.title || 'Untitled clip'}
-                    </span>
-                    <span className="block text-[10px] text-gray-500 mt-1 truncate">
-                      {names}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                  </li>
+                );
+              })}
+            </ul>
+          </aside>
         </div>
       )}
 
-      {failed.length > 0 && (
+      {failed.length > 0 && ready.length === 0 && processing.length === 0 && (
         <section className="rounded-2xl border border-red-500/25 bg-red-500/5 p-4 space-y-2">
           <h2 className="text-xs font-bold uppercase tracking-wider text-red-200 flex items-center gap-1.5">
             <AlertTriangle className="h-3.5 w-3.5" />
@@ -318,11 +372,9 @@ export default function ClipsPage() {
             {failed.map((c) => (
               <li key={c.id} className="rounded-lg border border-red-500/20 bg-black/20 px-3 py-2">
                 <p className="text-xs font-semibold text-red-100 truncate">
-                  {c.start_time} · {c.caption || c.title || 'Untitled'}
+                  {c.caption || c.title || 'Untitled'}
                 </p>
-                <p className="text-[11px] text-red-200/70 mt-1 break-words">
-                  {c.error_message}
-                </p>
+                <p className="text-[11px] text-red-200/70 mt-1 break-words">{c.error_message}</p>
               </li>
             ))}
           </ul>

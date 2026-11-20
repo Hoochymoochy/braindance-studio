@@ -132,15 +132,18 @@ export function mediaAssetsFromProject(
 ): MediaAsset[] {
   return (project.assets || []).map((a) => {
     const nameNorm = (a.name || '').toLowerCase().replace(/[_-]+/g, ' ');
+    const taggedSlot = a.templateSlot === 'dynamic_clip';
     const isDynamicVideo =
       a.id === DYNAMIC_CLIP_ASSET_ID ||
       a.name === DYNAMIC_CLIP_PLACEHOLDER_NAME ||
-      (a.kind !== 'audio' && /dynamic clip/i.test(a.name || ''));
+      (a.kind !== 'audio' && (taggedSlot || /dynamic clip/i.test(a.name || '')));
     // Stripped placeholder audio stays tagged so Save never bakes it into the bumper.
     const isDynamicAudio =
       a.kind === 'audio' &&
-      (/dynamic clip/i.test(nameNorm) || /render placeholder/i.test(nameNorm));
-    const isDynamic = isDynamicVideo || isDynamicAudio;
+      (taggedSlot ||
+        /dynamic clip/i.test(nameNorm) ||
+        /render placeholder/i.test(nameNorm));
+    const isDynamic = taggedSlot || isDynamicVideo || isDynamicAudio;
     return {
       id: isDynamicVideo ? DYNAMIC_CLIP_ASSET_ID : a.id,
       name: isDynamicVideo ? DYNAMIC_CLIP_PLACEHOLDER_NAME : a.name,

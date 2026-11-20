@@ -10,6 +10,8 @@ export type ProjectAssetMeta = {
   height: number;
   source?: string;
   source_clip_id?: string | null;
+  /** Template slot — Dynamic stand-in swapped for the Discover moment on Process. */
+  templateSlot?: 'dynamic_clip';
 };
 
 export type ProjectTimeline = {
