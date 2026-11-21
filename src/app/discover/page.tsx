@@ -165,8 +165,9 @@ export default function DiscoverPage() {
 
     const tick = async () => {
       const still: string[] = [];
+      const restored: DiscoveryCandidate[] = [];
       let done = 0;
-      let failed = 0;
+      const failMsgs: string[] = [];
       for (const id of pollingIds) {
         try {
           const res = await fetch(`/api/review/${encodeURIComponent(id)}`, {
@@ -177,13 +178,14 @@ export default function DiscoverPage() {
           if (!c) continue;
           if (c.status === 'queued') {
             done += 1;
-          } else if (c.status === 'failed') {
-            failed += 1;
-          } else if (
-            c.status === 'approved' ||
-            c.status === 'rendering' ||
-            c.status === 'awaiting_review'
-          ) {
+          } else if (c.status === 'failed' || c.status === 'awaiting_review') {
+            // Process bounced it back to Discover — keep it in the deck.
+            restored.push(c);
+            failMsgs.push(
+              (c.error_message || '').trim() ||
+                (c.status === 'failed' ? 'Processing failed' : 'Select a template')
+            );
+          } else if (c.status === 'approved' || c.status === 'rendering') {
             still.push(id);
           }
         } catch {
@@ -192,12 +194,21 @@ export default function DiscoverPage() {
       }
       if (cancelled) return;
       if (done) {
-        setMessage(
-          `${done} ready in Clips`
-        );
+        setMessage(`${done} ready in Clips`);
       }
-      if (failed) {
-        setError(`${failed} failed`);
+      if (restored.length) {
+        setCandidates((prev) => {
+          const byId = new Map(prev.map((c) => [c.id, c]));
+          for (const c of restored) byId.set(c.id, c);
+          const next = Array.from(byId.values());
+          setFocusId((cur) => {
+            if (cur && next.some((c) => c.id === cur)) return cur;
+            return restored[0]?.id ?? next[0]?.id ?? null;
+          });
+          return next;
+        });
+        const unique = Array.from(new Set(failMsgs));
+        setError(unique.join(' · '));
       }
       setPollingIds(still);
     };
@@ -208,7 +219,7 @@ export default function DiscoverPage() {
       cancelled = true;
       clearInterval(t);
     };
-  }, [pollingIds, load]);
+  }, [pollingIds]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -240,6 +251,13 @@ export default function DiscoverPage() {
   const processIds = async (ids: string[]) => {
     const unique = Array.from(new Set(ids.filter(Boolean)));
     if (unique.length === 0 || acting) return;
+
+    const activeReady = templates.filter((t) => t.active && t.ready);
+    if (activeReady.length === 0) {
+      setError('Select a template first — turn one on in Templates (and save an intro).');
+      return;
+    }
+
     setActing(true);
     setError(null);
     setMessage(null);
@@ -255,7 +273,8 @@ export default function DiscoverPage() {
           });
           const data = await res.json();
           if (!res.ok || data.success === false) {
-            failures.push(data.error || data.detail || id);
+            const detail = data.error || data.detail || id;
+            failures.push(typeof detail === 'string' ? detail : JSON.stringify(detail));
             continue;
           }
           okIds.push(id);
@@ -266,12 +285,10 @@ export default function DiscoverPage() {
       if (okIds.length) {
         setPollingIds((prev) => Array.from(new Set([...prev, ...okIds])));
         removeFromDeck(okIds);
-        setMessage(
-          `Queued ${okIds.length}`
-        );
+        setMessage(`Queued ${okIds.length}`);
       }
       if (failures.length) {
-        setError(`Some approvals failed: ${failures.join(' · ')}`);
+        setError(failures.join(' · '));
       }
     } finally {
       setActing(false);
