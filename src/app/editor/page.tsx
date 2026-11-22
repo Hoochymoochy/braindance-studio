@@ -27,6 +27,7 @@ import {
   Pencil,
   Loader2,
   LayoutTemplate,
+  Sparkles,
 } from 'lucide-react';
 import {
   pickRecorderMime,
@@ -152,14 +153,77 @@ export default function EditorPage() {
   const [templateMode, setTemplateMode] = useState(false);
   const [templateId, setTemplateId] = useState<string | null>(null);
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [aiCaptionOn, setAiCaptionOn] = useState(false);
+  const [captionPrompt, setCaptionPrompt] = useState('');
+  const [savingCaptionPrompt, setSavingCaptionPrompt] = useState(false);
   const projectIdRef = useRef<string | null>(null);
   const templateIdRef = useRef<string | null>(null);
+  const captionPromptRef = useRef('');
   const projectHydratedRef = useRef(false);
   const templateBootRef = useRef(false);
 
   useEffect(() => {
     templateIdRef.current = templateId;
   }, [templateId]);
+
+  useEffect(() => {
+    captionPromptRef.current = captionPrompt;
+  }, [captionPrompt]);
+
+  const loadTemplateCaptionPrompt = useCallback(async (tid: string) => {
+    try {
+      const res = await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
+        cache: 'no-store',
+      });
+      const data = await res.json();
+      if (!res.ok || data.success === false) return;
+      const prompt = String(data.template?.caption_prompt || '').trim();
+      setCaptionPrompt(prompt);
+      captionPromptRef.current = prompt;
+      setAiCaptionOn(Boolean(prompt));
+    } catch {
+      // keep local defaults
+    }
+  }, []);
+
+  const persistCaptionPrompt = useCallback(
+    async (prompt: string, enabled: boolean) => {
+      const tid = templateIdRef.current;
+      if (!tid) return false;
+      setSavingCaptionPrompt(true);
+      try {
+        const res = await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            caption_prompt: enabled ? prompt : '',
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.success === false) {
+          throw new Error(
+            data.error || data.detail || 'Failed to save AI caption prompt'
+          );
+        }
+        const saved = String(data.template?.caption_prompt || '').trim();
+        setCaptionPrompt(saved);
+        captionPromptRef.current = saved;
+        setAiCaptionOn(Boolean(saved) || enabled);
+        return true;
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : String(err));
+        return false;
+      } finally {
+        setSavingCaptionPrompt(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!templateMode || !templateId) return;
+    void loadTemplateCaptionPrompt(templateId);
+  }, [templateMode, templateId, loadTemplateCaptionPrompt]);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -536,7 +600,9 @@ export default function EditorPage() {
               start: 0,
             },
           ]);
-          setProjectStatus('Dynamic clip is on the timeline — add your bumper, then Save template');
+          setProjectStatus(
+            'Dynamic clip is on the timeline — add Caption/hook (bumper optional), then Save template'
+          );
         } else if (assetsChanged && placeholder) {
           // Timeline may still reference Dynamic video even if Media only had the MP3.
           const hasDynamicVideoClip = clipsRef.current.some(
@@ -2105,6 +2171,82 @@ export default function EditorPage() {
     }
   };
 
+  const ensureTemplateBound = useCallback(
+    async (boundProjectId: string | null) => {
+      let tid = templateIdRef.current;
+      if (!tid) {
+        const created = await fetch('/api/templates', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: projectName || 'Intro template',
+            project_id: boundProjectId,
+          }),
+        });
+        const createdData = await created.json().catch(() => ({}));
+        tid = String(createdData.template?.id || '').trim() || null;
+        if (!tid) {
+          throw new Error(
+            createdData.error || createdData.detail || 'Failed to create template'
+          );
+        }
+        setTemplateId(tid);
+        templateIdRef.current = tid;
+      } else if (boundProjectId) {
+        const res = await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project_id: boundProjectId,
+            name: projectName || undefined,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.success === false) {
+          throw new Error(
+            data.error || data.detail || 'Failed to bind template project'
+          );
+        }
+      }
+      const qs = new URLSearchParams({ mode: 'template', templateId: tid });
+      if (boundProjectId) qs.set('projectId', boundProjectId);
+      window.history.replaceState({}, '', `/editor?${qs.toString()}`);
+      return tid;
+    },
+    [projectName]
+  );
+
+  const saveTemplateLayoutOnly = useCallback(async () => {
+    setSavingTemplate(true);
+    setError(null);
+    setProjectStatus('Saving template…');
+    try {
+      const id = await saveCurrentProject();
+      const boundId = id || projectIdRef.current;
+      if (!boundId) {
+        setError('Could not save the template project folder.');
+        return;
+      }
+      await ensureTemplateBound(boundId);
+      if (aiCaptionOn || captionPromptRef.current.trim()) {
+        await persistCaptionPrompt(captionPromptRef.current, aiCaptionOn);
+      }
+      setProjectStatus(
+        'Template saved — hook/layout ready for Process (no bumper).'
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save template');
+      setProjectStatus(null);
+    } finally {
+      setSavingTemplate(false);
+    }
+  }, [
+    saveCurrentProject,
+    ensureTemplateBound,
+    persistCaptionPrompt,
+    aiCaptionOn,
+  ]);
+
   const exportSequence = async (opts?: { saveAsIntroTemplate?: boolean }) => {
     if (clips.length === 0) {
       setError('Add clips to the timeline before exporting.');
@@ -2131,10 +2273,12 @@ export default function EditorPage() {
       const captionsNow = saveAsIntro
         ? bumperCaptionsForTemplateExport(captionsRef.current, bumperPlan)
         : captionsRef.current;
+      // Hook-only templates: no bumper to bake — persist project + binding instead.
       if (saveAsIntro && clipsNow.length === 0) {
-        throw new Error(
-          'Add your own bumper video/MP3 (not the Dynamic clip), then Save template. Dynamic clip is only a Process placeholder.'
-        );
+        setExporting(false);
+        setSavingTemplate(false);
+        await saveTemplateLayoutOnly();
+        return;
       }
       if (saveAsIntro) {
         const hasOwnVideo = clipsNow.some((c) => {
@@ -2142,13 +2286,22 @@ export default function EditorPage() {
           return a?.kind === 'video';
         });
         if (!hasOwnVideo) {
-          throw new Error(
-            'Template bumper needs your own video on the timeline (Dynamic clip is excluded from Save).'
-          );
+          setExporting(false);
+          setSavingTemplate(false);
+          await saveTemplateLayoutOnly();
+          return;
         }
       }
       const total = timelineDuration(clipsNow);
-      if (total < 0.05) throw new Error('Timeline is too short to export.');
+      if (total < 0.05) {
+        if (saveAsIntro) {
+          setExporting(false);
+          setSavingTemplate(false);
+          await saveTemplateLayoutOnly();
+          return;
+        }
+        throw new Error('Timeline is too short to export.');
+      }
 
       // Prefer a video asset for canvas size (vertical shorts when available)
       const videoHitAsset =
@@ -2329,28 +2482,9 @@ export default function EditorPage() {
         if (projectName) {
           form.append('name', projectName);
         }
-        let tid = templateIdRef.current;
-        if (!tid) {
-          // Create a library entry if Discover opened editor without an id.
-          const created = await fetch('/api/templates', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name: projectName || 'Intro template',
-              project_id: boundProjectId,
-            }),
-          });
-          const createdData = await created.json().catch(() => ({}));
-          tid = String(createdData.template?.id || '').trim() || null;
-          if (tid) {
-            setTemplateId(tid);
-            templateIdRef.current = tid;
-          }
-        }
-        const saveUrl = tid
-          ? `/api/templates/${encodeURIComponent(tid)}/intro`
-          : '/api/templates/intro';
-        if (tid) form.append('template_id', tid);
+        const tid = await ensureTemplateBound(boundProjectId);
+        form.append('template_id', tid);
+        const saveUrl = `/api/templates/${encodeURIComponent(tid)}/intro`;
         const res = await fetch(saveUrl, {
           method: 'POST',
           body: form,
@@ -2359,13 +2493,8 @@ export default function EditorPage() {
         if (!res.ok || data.success === false) {
           throw new Error(data.error || data.detail || 'Failed to save intro template');
         }
-        const savedTid = String(data.template?.id || tid || '').trim();
-        if (savedTid) {
-          setTemplateId(savedTid);
-          templateIdRef.current = savedTid;
-          const qs = new URLSearchParams({ mode: 'template', templateId: savedTid });
-          if (boundProjectId) qs.set('projectId', boundProjectId);
-          window.history.replaceState({}, '', `/editor?${qs.toString()}`);
+        if (aiCaptionOn || captionPromptRef.current.trim()) {
+          await persistCaptionPrompt(captionPromptRef.current, aiCaptionOn);
         }
         setProjectStatus(
           'Template saved — bumper baked; Process uses your Dynamic audio + hook style from this project.'
@@ -2563,12 +2692,6 @@ export default function EditorPage() {
             type="button"
             onClick={() => {
               if (templateMode) {
-                if (clips.length === 0) {
-                  setError(
-                    'Put at least one clip on the timeline (Dynamic clip + your bumper), then Save template.'
-                  );
-                  return;
-                }
                 void (async () => {
                   // Persist timeline + media first so Edit template reopens your layout.
                   const id = await saveCurrentProject();
@@ -2576,7 +2699,26 @@ export default function EditorPage() {
                     setError('Could not save the template project folder.');
                     return;
                   }
-                  await exportSequence({ saveAsIntroTemplate: true });
+                  // Bake bumper when present; otherwise save hook/layout only.
+                  const bumperPlan = planBumperTemplateExport(
+                    clipsRef.current,
+                    assetsRef.current
+                  );
+                  const bumperClips =
+                    bumperPlan?.clips ??
+                    bumperClipsForTemplateExport(
+                      clipsRef.current,
+                      assetsRef.current
+                    );
+                  const hasBumperVideo = bumperClips.some((c) => {
+                    const a = assetsRef.current.find((x) => x.id === c.assetId);
+                    return a?.kind === 'video';
+                  });
+                  if (hasBumperVideo) {
+                    await exportSequence({ saveAsIntroTemplate: true });
+                  } else {
+                    await saveTemplateLayoutOnly();
+                  }
                 })();
               } else {
                 void saveCurrentProject();
@@ -2590,7 +2732,7 @@ export default function EditorPage() {
             }`}
             title={
               templateMode
-                ? 'Export timeline and overwrite the Discover intro template'
+                ? 'Save template (hook/layout always; bumper only if you added one)'
                 : 'Save project folder'
             }
           >
@@ -3022,25 +3164,111 @@ export default function EditorPage() {
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                {!selectedCaption ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-xs text-gray-500">
-                      Add a caption block on the Aa lane, or
+
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-[#252538] bg-[#12121a] px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-amber-100 flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                      AI caption
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => addCaptionAtPlayhead()}
-                      className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/25 transition"
-                    >
-                      <Plus className="h-3 w-3" />
-                      Add at playhead
-                    </button>
+                    <p className="text-[10px] text-gray-500">
+                      {aiCaptionOn
+                        ? 'Prompt writes the social caption from clip data'
+                        : 'Manual overlay text only'}
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={aiCaptionOn}
+                    disabled={savingCaptionPrompt || (templateMode && !templateId)}
+                    onClick={() => {
+                      const next = !aiCaptionOn;
+                      setAiCaptionOn(next);
+                      if (templateMode && templateId) {
+                        void persistCaptionPrompt(
+                          captionPromptRef.current,
+                          next
+                        );
+                      }
+                    }}
+                    className={`relative h-6 w-11 shrink-0 rounded-full transition ${
+                      aiCaptionOn ? 'bg-amber-500' : 'bg-[#2a2a3a]'
+                    } disabled:opacity-50`}
+                    title={
+                      templateMode && !templateId
+                        ? 'Save the template once so AI caption can attach'
+                        : aiCaptionOn
+                          ? 'Turn off AI caption'
+                          : 'Turn on AI caption'
+                    }
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow transition ${
+                        aiCaptionOn ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {aiCaptionOn && (
+                  <div className="space-y-2">
+                    <label className="block text-[11px] font-medium text-gray-300">
+                      Custom prompt
+                    </label>
+                    <textarea
+                      value={captionPrompt}
+                      onChange={(e) => setCaptionPrompt(e.target.value)}
+                      onBlur={() => {
+                        if (templateMode && templateId && aiCaptionOn) {
+                          void persistCaptionPrompt(captionPrompt, true);
+                        }
+                      }}
+                      rows={4}
+                      placeholder="Write a hype TikTok caption from this DJ moment. Mention the vibe of {title}."
+                      className="w-full rounded-xl border border-[#252538] bg-[#12121a] px-3 py-2 text-xs text-white placeholder:text-gray-600 focus:border-amber-500 focus:outline-none"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[10px] text-gray-500">
+                        Use {'{title}'}, {'{comment}'}, {'{timestamp}'}, or{' '}
+                        {'{comments}'}. Clip data is always attached.
+                      </p>
+                      {templateMode && templateId ? (
+                        <button
+                          type="button"
+                          disabled={savingCaptionPrompt}
+                          onClick={() =>
+                            void persistCaptionPrompt(captionPrompt, true)
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/25 disabled:opacity-50"
+                        >
+                          {savingCaptionPrompt ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Save className="h-3 w-3" />
+                          )}
+                          Save prompt
+                        </button>
+                      ) : (
+                        <p className="text-[10px] text-amber-200/80">
+                          Save template to keep this prompt
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {!selectedCaption ? (
+                  <p className="text-xs text-gray-500">
+                    Select an Aa block on the timeline, or hit Caption to add one at the playhead.
+                  </p>
                 ) : (
                   <>
                     <div>
                       <label className="block text-[11px] font-medium text-gray-300 mb-1">
-                        Text (only shows while the Aa block covers the playhead)
+                        {aiCaptionOn
+                          ? 'Preview text (AI fills the real caption on Process)'
+                          : 'Text (only shows while the Aa block covers the playhead)'}
                       </label>
                       <input
                         type="text"
@@ -3209,25 +3437,12 @@ export default function EditorPage() {
                 <span className="mx-1 hidden h-4 w-px bg-[#252538] sm:block" aria-hidden />
                 <button
                   type="button"
-                  onClick={() => setShowCaptionPanel((v) => !v)}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold transition ${
-                    showCaptionPanel
-                      ? 'border-amber-400/50 bg-amber-500/20 text-amber-100'
-                      : 'border-[#252538] bg-[#181824] text-gray-300 hover:text-white'
-                  }`}
-                  title="Show / hide caption settings"
-                >
-                  <Type className="h-3 w-3" />
-                  Caption
-                </button>
-                <button
-                  type="button"
                   onClick={() => addCaptionAtPlayhead()}
                   className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/25 transition"
                   title="Add caption at playhead"
                 >
-                  <Plus className="h-3 w-3" />
-                  Add caption
+                  <Type className="h-3 w-3" />
+                  Caption
                 </button>
                 <button
                   type="button"

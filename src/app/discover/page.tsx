@@ -3,7 +3,6 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Check,
   CheckSquare,
   LayoutTemplate,
   Loader2,
@@ -12,7 +11,6 @@ import {
   Square,
   Trash2,
   Type,
-  X,
 } from 'lucide-react';
 import type { DiscoveryCandidate } from '@/types';
 
@@ -254,7 +252,7 @@ export default function DiscoverPage() {
 
     const activeReady = templates.filter((t) => t.active && t.ready);
     if (activeReady.length === 0) {
-      setError('Select a template first — turn one on in Templates (and save an intro).');
+      setError('Select a template first — turn one on in Templates (and Save template).');
       return;
     }
 

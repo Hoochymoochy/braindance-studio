@@ -46,6 +46,7 @@ export async function POST(req: NextRequest) {
         entry_timestamp: body.entry_timestamp || body.start || '',
         extra_comments: body.extra_comments || body.comments || [],
         hook_archetype: body.hook_archetype || undefined,
+        custom_prompt: body.custom_prompt || body.caption_prompt || undefined,
       }),
     });
 
