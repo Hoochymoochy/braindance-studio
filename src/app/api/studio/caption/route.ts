@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPosterApiBaseUrl } from '@/lib/config';
+import { authForwardHeaders } from '@/lib/posterProxy';
+import {
+  isYoutubeImportDenied,
+  requireYoutubeImportAccess,
+} from '@/lib/youtubeImportGuard';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 90;
 
 export async function POST(req: NextRequest) {
+  const access = await requireYoutubeImportAccess(req);
+  if (isYoutubeImportDenied(access)) return access;
+
   const posterUrl = getPosterApiBaseUrl();
   if (!posterUrl) {
     return NextResponse.json(
@@ -39,7 +47,10 @@ export async function POST(req: NextRequest) {
   try {
     const res = await fetch(`${posterUrl}/api/studio/caption`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...authForwardHeaders(req),
+      },
       body: JSON.stringify({
         comment_text: commentText,
         video_title: videoTitle,

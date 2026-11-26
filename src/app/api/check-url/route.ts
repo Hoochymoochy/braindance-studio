@@ -1,8 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServiceSupabase } from '@/lib/supabase';
 import { extractYoutubeId, normalizeYoutubeUrl } from '@/lib/config';
+import {
+  isYoutubeImportDenied,
+  requireYoutubeImportAccess,
+} from '@/lib/youtubeImportGuard';
 
 export async function POST(req: NextRequest) {
+  const access = await requireYoutubeImportAccess(req);
+  if (isYoutubeImportDenied(access)) return access;
+
   const supabase = getServiceSupabase();
   if (!supabase) {
     return NextResponse.json({ success: true, exists: false, configured: false });

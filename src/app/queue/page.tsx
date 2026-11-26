@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation';
 
-/** Library removed — editing lives in the Editor. */
+/** Legacy queue route — Projects is the Studio home. */
 export default function QueueRedirectPage() {
-  redirect('/editor');
+  redirect('/projects');
 }

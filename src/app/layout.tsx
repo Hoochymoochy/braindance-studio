@@ -1,10 +1,25 @@
 import type { Metadata } from 'next';
+import { IBM_Plex_Sans, Syne } from 'next/font/google';
 import './globals.css';
-import { Header } from '@/components/Header';
+import { StudioShell } from '@/components/StudioShell';
+
+const display = Syne({
+  subsets: ['latin'],
+  variable: '--font-display',
+  display: 'swap',
+});
+
+const body = IBM_Plex_Sans({
+  subsets: ['latin'],
+  weight: ['400', '500', '600'],
+  variable: '--font-body',
+  display: 'swap',
+});
 
 export const metadata: Metadata = {
-  title: 'DJ Clipper',
-  description: 'Import clips, trim, splice, and export rough cuts.',
+  title: 'Braindance Studio',
+  description:
+    'Creative workspace for DJs and music creators — turn performances into short-form content.',
 };
 
 export default function RootLayout({
@@ -13,9 +28,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className="dark">
-      <body className="bg-[#0a0a0f] text-gray-100 min-h-screen antialiased flex flex-col selection:bg-purple-600 selection:text-white">
-        <Header />
+    <html lang="en" className={`dark ${display.variable} ${body.variable}`}>
+      <body className="bg-[var(--bd-bg)] text-[var(--bd-text)] min-h-screen antialiased flex flex-col selection:bg-[var(--bd-accent)]/30 selection:text-[var(--bd-text)]">
+        <StudioShell />
         <main className="flex-1 flex flex-col">{children}</main>
       </body>
     </html>

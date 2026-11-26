@@ -1,11 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPosterApiBaseUrl } from '@/lib/config';
+import { authForwardHeaders } from '@/lib/posterProxy';
 import { getServiceSupabase } from '@/lib/supabase';
+import {
+  isYoutubeImportDenied,
+  requireYoutubeImportAccess,
+} from '@/lib/youtubeImportGuard';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const access = await requireYoutubeImportAccess(req);
+  if (isYoutubeImportDenied(access)) return access;
+
   const { id } = await params;
   if (!id) {
     return NextResponse.json({ success: false, error: 'Missing candidate ID' }, { status: 400 });
@@ -17,7 +25,10 @@ export async function POST(
     try {
       const res = await fetch(`${posterUrl}/api/review/${id}/approve`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...authForwardHeaders(req),
+        },
         body: JSON.stringify({}),
       });
       const data = await res.json();

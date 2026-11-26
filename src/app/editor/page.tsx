@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   Film,
   FolderOpen,
@@ -28,7 +29,9 @@ import {
   Loader2,
   LayoutTemplate,
   Sparkles,
+  Share2,
 } from 'lucide-react';
+import { PublishPanel } from '@/components/publish/PublishPanel';
 import {
   pickRecorderMime,
   audioBufferToWavBlob,
@@ -93,6 +96,7 @@ import {
   uploadProjectAsset,
   projectAssetUrl,
 } from '@/lib/projects';
+import { buildWorkspacePath, resolveOpenProjectId } from '@/lib/editorRoutes';
 import type { EditorProjectSummary } from '@/types/project';
 import {
   DEFAULT_OVERLAY_FONT,
@@ -127,6 +131,7 @@ export default function EditorPage() {
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportingMp3, setExportingMp3] = useState(false);
+  const [showPublishPanel, setShowPublishPanel] = useState(false);
   const [extractingAssetId, setExtractingAssetId] = useState<string | null>(null);
   const [mediaSidebarOpen, setMediaSidebarOpen] = useState(true);
   const [mutedLanes, setMutedLanes] = useState<Set<number>>(() => new Set());
@@ -420,8 +425,90 @@ export default function EditorPage() {
     }
   }, []);
 
+  /** Re-import a saved library bumper into an empty template project. */
+  const restoreSavedTemplateBumper = useCallback(
+    async (projectId: string, tid: string): Promise<boolean> => {
+      try {
+        const res = await fetch(
+          `/api/templates/${encodeURIComponent(tid)}/intro`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok) return false;
+        const blob = await res.blob();
+        if (!blob || blob.size < 1000) return false;
+
+        const uploaded = await uploadProjectAsset(projectId, blob, {
+          filename: 'intro.mp4',
+          name: 'Intro bumper',
+        });
+        const url = projectAssetUrl(projectId, uploaded.id);
+        let duration = Number(uploaded.duration || 0);
+        let width = Number(uploaded.width || 0);
+        let height = Number(uploaded.height || 0);
+        if (duration < 0.05) {
+          try {
+            const meta = await loadVideoMetaFromUrl(url, 'Intro bumper');
+            duration = meta.duration || duration;
+            width = meta.width || width;
+            height = meta.height || height;
+          } catch {
+            // keep uploaded metadata
+          }
+        }
+        const bumper: MediaAsset = {
+          id: uploaded.id,
+          name: uploaded.name || 'Intro bumper',
+          url,
+          duration: Math.max(0.1, duration || 1),
+          width,
+          height,
+          kind: 'video',
+          revokeOnClear: false,
+        };
+        const media = await ensureDynamicClipPlaceholder([bumper]);
+        const dynamic = media.find(
+          (a) =>
+            a.id === DYNAMIC_CLIP_ASSET_ID || a.templateSlot === 'dynamic_clip'
+        );
+        const bumperDur = Math.max(0.1, bumper.duration || 1);
+        const dynDur = Math.max(0.5, dynamic?.duration || 30);
+        setAssets(media);
+        setClips([
+          {
+            id: uid('clip'),
+            assetId: bumper.id,
+            inPoint: 0,
+            outPoint: bumperDur,
+            lane: 0,
+            start: 0,
+          },
+          ...(dynamic
+            ? [
+                {
+                  id: uid('clip'),
+                  assetId: dynamic.id,
+                  inPoint: 0,
+                  outPoint: dynDur,
+                  lane: 0,
+                  start: bumperDur,
+                },
+              ]
+            : []),
+        ]);
+        setProjectStatus(
+          'Restored saved intro bumper — Dynamic clip is after it on the timeline'
+        );
+        return true;
+      } catch (err) {
+        console.warn('Failed to restore template bumper', err);
+        return false;
+      }
+    },
+    []
+  );
+
   const hydrateProject = useCallback(
-    async (id: string) => {
+    async (id: string): Promise<boolean> => {
       setProjectBusy(true);
       setError(null);
       setProjectStatus('Loading project…');
@@ -544,23 +631,42 @@ export default function EditorPage() {
             ? `Template ready — Dynamic clip placeholder is in Media`
             : `Loaded “${project.name || 'project'}”`
         );
-        const qs = new URLSearchParams({ projectId: project.id });
-        if (asTemplate) qs.set('mode', 'template');
         const tid = templateIdRef.current || params.get('templateId');
         if (asTemplate && tid) {
           setTemplateId(tid);
-          qs.set('templateId', tid);
         }
-        window.history.replaceState({}, '', `/editor?${qs.toString()}`);
+        window.history.replaceState(
+          {},
+          '',
+          buildWorkspacePath({
+            projectId: project.id,
+            templateMode: asTemplate,
+            templateId: asTemplate ? tid : null,
+          })
+        );
+        // Empty healed project after a wipe — pull the saved library bumper back in.
+        if (asTemplate && tid) {
+          const hasRealVideo = media.some(
+            (a) =>
+              a.kind === 'video' &&
+              a.id !== DYNAMIC_CLIP_ASSET_ID &&
+              a.templateSlot !== 'dynamic_clip'
+          );
+          if (!hasRealVideo) {
+            await restoreSavedTemplateBumper(project.id, tid);
+          }
+        }
         await refreshProjectList();
+        return true;
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : 'Failed to load project');
         setProjectStatus(null);
+        return false;
       } finally {
         setProjectBusy(false);
       }
     },
-    [refreshProjectList, templateMode]
+    [refreshProjectList, restoreSavedTemplateBumper, templateMode]
   );
 
   // Keep the Dynamic clip stand-in in Media (+ timeline if empty) in template mode.
@@ -681,10 +787,15 @@ export default function EditorPage() {
       setProjectName(saved.name);
       setProjectDescription(saved.description || '');
       setProjectStatus('Saved');
-      const qs = new URLSearchParams({ projectId: id });
-      if (templateMode) qs.set('mode', 'template');
-      if (templateMode && templateId) qs.set('templateId', templateId);
-      window.history.replaceState({}, '', `/editor?${qs.toString()}`);
+      window.history.replaceState(
+        {},
+        '',
+        buildWorkspacePath({
+          projectId: id,
+          templateMode,
+          templateId: templateMode ? templateId : null,
+        })
+      );
       await refreshProjectList();
       return id;
     } catch (err: unknown) {
@@ -718,7 +829,9 @@ export default function EditorPage() {
     try {
       const asTemplate = Boolean(opts?.templateMode);
       const created = await createProject({
-        name: opts?.name || (asTemplate ? 'Intro template' : 'Untitled project'),
+        name:
+          (opts?.name || '').trim() ||
+          (asTemplate ? 'Untitled template' : 'Untitled project'),
         description:
           opts?.description ||
           (asTemplate
@@ -746,33 +859,48 @@ export default function EditorPage() {
       pastRef.current = [];
       futureRef.current = [];
       setProjectId(created.id);
+      projectIdRef.current = created.id;
       setProjectName(created.name);
       setProjectDescription(created.description || opts?.description || '');
       setTemplateMode(asTemplate);
       if (asTemplate) {
-        try {
-          const withPlaceholder = await ensureDynamicClipPlaceholder([]);
-          setAssets(withPlaceholder);
-          setProjectStatus('Template ready — Dynamic clip placeholder is in Media');
-        } catch (err: unknown) {
-          setProjectStatus('Template editor ready — import your intro video');
-          console.warn('Dynamic clip placeholder failed to load', err);
+        const tid = templateIdRef.current;
+        let restored = false;
+        if (tid) {
+          restored = await restoreSavedTemplateBumper(created.id, tid);
+        }
+        if (!restored) {
+          try {
+            const withPlaceholder = await ensureDynamicClipPlaceholder([]);
+            setAssets(withPlaceholder);
+            setProjectStatus(
+              'Template ready — Dynamic clip placeholder is in Media'
+            );
+          } catch (err: unknown) {
+            setProjectStatus('Template editor ready — import your intro video');
+            console.warn('Dynamic clip placeholder failed to load', err);
+          }
         }
       } else {
         setProjectStatus('New project folder created');
       }
-      const qs = new URLSearchParams({ projectId: created.id });
-      if (asTemplate) qs.set('mode', 'template');
       const tid = templateIdRef.current;
-      if (asTemplate && tid) qs.set('templateId', tid);
-      window.history.replaceState({}, '', `/editor?${qs.toString()}`);
+      window.history.replaceState(
+        {},
+        '',
+        buildWorkspacePath({
+          projectId: created.id,
+          templateMode: asTemplate,
+          templateId: asTemplate ? tid : null,
+        })
+      );
       await refreshProjectList();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to create project');
     } finally {
       setProjectBusy(false);
     }
-  }, [refreshProjectList]);
+  }, [refreshProjectList, restoreSavedTemplateBumper]);
 
   const removeProject = useCallback(
     async (id: string) => {
@@ -787,7 +915,7 @@ export default function EditorPage() {
           setAssets([]);
           setClips([]);
           setCaptions([]);
-          window.history.replaceState({}, '', '/editor');
+          window.history.replaceState({}, '', '/projects');
         }
         setProjectStatus('Project deleted');
         await refreshProjectList();
@@ -807,7 +935,7 @@ export default function EditorPage() {
 
     const pending = takeEditorImports();
     const params = new URLSearchParams(window.location.search);
-    const openProjectId = params.get('projectId');
+    const openProjectId = resolveOpenProjectId();
     const clipId = params.get('clipId');
     const nameParam = params.get('name');
     const mode = (params.get('mode') || '').toLowerCase();
@@ -823,7 +951,8 @@ export default function EditorPage() {
       templateBootRef.current = true;
       projectHydratedRef.current = true;
       void (async () => {
-        // Reopen this template's bound project when possible.
+        let templateName = '';
+        // Reopen this template's bound project when possible; heal if it was deleted.
         try {
           if (urlTemplateId) {
             const res = await fetch(
@@ -832,35 +961,130 @@ export default function EditorPage() {
             );
             const data = await res.json();
             const boundId = String(data.template?.project_id || '').trim();
+            templateName = String(data.template?.name || '').trim();
             if (boundId) {
-              await hydrateProject(boundId);
-              return;
+              const ok = await hydrateProject(boundId);
+              if (ok) {
+                // Prefer the template library name over a stale project folder name.
+                if (templateName) setProjectName(templateName);
+                return;
+              }
+              // Stale project id (e.g. after a clean-slate wipe) — clear and recreate.
+              setError(null);
+              setProjectStatus(
+                templateName
+                  ? `“${templateName}” project was deleted — creating a fresh one…`
+                  : 'Bound project was deleted — creating a fresh template project…'
+              );
+              await fetch(`/api/templates/${encodeURIComponent(urlTemplateId)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ project_id: null }),
+              }).catch(() => undefined);
             }
           } else {
             const res = await fetch('/api/templates', { cache: 'no-store' });
             const data = await res.json();
             const boundId = String(data.editor_project_id || '').trim();
-            const firstId = String(data.templates?.[0]?.id || '').trim();
+            const first = data.templates?.[0];
+            const firstId = String(first?.id || '').trim();
+            templateName = String(first?.name || '').trim();
             if (firstId) {
               setTemplateId(firstId);
               templateIdRef.current = firstId;
             }
             if (boundId) {
-              await hydrateProject(boundId);
-              return;
+              const ok = await hydrateProject(boundId);
+              if (ok) {
+                if (templateName) setProjectName(templateName);
+                return;
+              }
+              setError(null);
             }
           }
         } catch {
           // fall through to a fresh template project
         }
-        await startNewProject({ templateMode: true });
+        await startNewProject({
+          templateMode: true,
+          name: templateName || undefined,
+        });
+        // Bind the new folder back to this template so Discover Process can find it.
+        const newId = projectIdRef.current;
+        const tid = templateIdRef.current || urlTemplateId;
+        if (newId && tid) {
+          await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              project_id: newId,
+              ...(templateName ? { name: templateName } : {}),
+            }),
+          }).catch(() => undefined);
+        }
       })();
       return;
     }
 
     if (openProjectId) {
       projectHydratedRef.current = true;
-      void hydrateProject(openProjectId);
+      void (async () => {
+        let templateName = '';
+        if (urlTemplateId) {
+          try {
+            const res = await fetch(
+              `/api/templates/${encodeURIComponent(urlTemplateId)}`,
+              { cache: 'no-store' }
+            );
+            const data = await res.json();
+            templateName = String(data.template?.name || '').trim();
+          } catch {
+            // ignore
+          }
+        }
+        const ok = await hydrateProject(openProjectId);
+        if (ok) {
+          if (
+            ((params.get('mode') || '').toLowerCase() === 'template' ||
+              Boolean(urlTemplateId)) &&
+            templateName
+          ) {
+            setProjectName(templateName);
+          }
+          return;
+        }
+        const asTpl =
+          (params.get('mode') || '').toLowerCase() === 'template' ||
+          Boolean(urlTemplateId);
+        if (!asTpl) return;
+        setError(null);
+        setTemplateMode(true);
+        if (urlTemplateId) {
+          setTemplateId(urlTemplateId);
+          templateIdRef.current = urlTemplateId;
+          await fetch(`/api/templates/${encodeURIComponent(urlTemplateId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project_id: null }),
+          }).catch(() => undefined);
+        }
+        await startNewProject({
+          templateMode: true,
+          name: templateName || undefined,
+        });
+        const newId = projectIdRef.current;
+        const tid = templateIdRef.current || urlTemplateId;
+        if (newId && tid) {
+          await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              project_id: newId,
+              ...(templateName ? { name: templateName } : {}),
+            }),
+          }).catch(() => undefined);
+        }
+      })();
       return;
     }
 
@@ -880,8 +1104,8 @@ export default function EditorPage() {
     if (items.length === 0) return;
 
     void ingestPending(items, true).then(() => {
-      if (window.location.search) {
-        window.history.replaceState({}, '', '/editor');
+      if (window.location.search || window.location.pathname.startsWith('/editor')) {
+        window.history.replaceState({}, '', buildWorkspacePath({}));
       }
     });
   }, [ingestPending, hydrateProject, refreshProjectList, startNewProject]);
@@ -2179,7 +2403,7 @@ export default function EditorPage() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            name: projectName || 'Intro template',
+            name: projectName.trim() || 'Untitled template',
             project_id: boundProjectId,
           }),
         });
@@ -2198,7 +2422,7 @@ export default function EditorPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             project_id: boundProjectId,
-            name: projectName || undefined,
+            name: projectName.trim() || undefined,
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -2208,9 +2432,15 @@ export default function EditorPage() {
           );
         }
       }
-      const qs = new URLSearchParams({ mode: 'template', templateId: tid });
-      if (boundProjectId) qs.set('projectId', boundProjectId);
-      window.history.replaceState({}, '', `/editor?${qs.toString()}`);
+      window.history.replaceState(
+        {},
+        '',
+        buildWorkspacePath({
+          projectId: boundProjectId,
+          templateMode: true,
+          templateId: tid,
+        })
+      );
       return tid;
     },
     [projectName]
@@ -2628,62 +2858,72 @@ export default function EditorPage() {
   return (
     <div className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-3 p-3 sm:p-4">
       {error && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+        <div className="rounded-sm border border-[var(--bd-danger)]/30 bg-[var(--bd-danger-dim)] px-3 py-2 text-xs text-[var(--bd-danger)]">
           {error}
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#1e1e2d] bg-[#12121a] px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] px-3 py-2">
         {templateMode ? (
-          <LayoutTemplate className="h-4 w-4 shrink-0 text-fuchsia-300" />
+          <LayoutTemplate className="h-4 w-4 shrink-0 text-[var(--bd-accent)]" />
         ) : (
-          <FolderOpen className="h-4 w-4 shrink-0 text-violet-400" />
+          <FolderOpen className="h-4 w-4 shrink-0 text-[var(--bd-accent)]" />
         )}
         <input
           type="text"
           value={projectName}
           onChange={(e) => setProjectName(e.target.value)}
-          placeholder={templateMode ? 'Intro template' : 'Project name'}
-          className="min-w-[140px] flex-1 rounded-lg border border-[#252538] bg-[#181824] px-2.5 py-1.5 text-xs font-semibold text-white focus:border-violet-500 focus:outline-none sm:max-w-[240px]"
+          placeholder={templateMode ? 'Template name' : 'Project name'}
+          className="min-w-[140px] flex-1 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-2.5 py-1.5 text-xs font-semibold text-[var(--bd-text)] focus:border-[var(--bd-accent)] focus:outline-none sm:max-w-[240px]"
         />
         {projectId ? (
-          <span className="hidden font-mono text-[10px] text-gray-500 sm:inline">
+          <span className="hidden font-mono text-[10px] text-[var(--bd-text-faint)] sm:inline">
             {projectId.slice(0, 8)}
           </span>
         ) : (
-          <span className="text-[10px] text-amber-200/80">Unsaved</span>
+          <span className="text-[10px] text-[var(--bd-warning)]">Unsaved</span>
         )}
         {projectStatus && (
-          <span className="text-[10px] text-emerald-300/80">{projectStatus}</span>
+          <span className="text-[10px] text-[var(--bd-accent)]">{projectStatus}</span>
         )}
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {!templateMode && (
             <button
               type="button"
               onClick={() => setShowDescriptionPanel((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-300 hover:border-violet-500/40 hover:text-violet-100 transition"
+              className="inline-flex items-center gap-1 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-2 py-1.5 text-[10px] font-semibold text-[var(--bd-text-muted)] hover:border-[var(--bd-accent-border)] hover:text-[var(--bd-text)] transition"
               title="Edit saved social description"
             >
               <Pencil className="h-3 w-3" />
               Description
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setShowProjectsPanel((v) => !v);
-              if (!showProjectsPanel) void refreshProjectList();
-            }}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-300 hover:border-violet-500/40 hover:text-violet-100 transition"
-          >
-            <FolderOpen className="h-3 w-3" />
-            Projects
-          </button>
+          {templateMode ? (
+            <Link
+              href="/templates"
+              className="inline-flex items-center gap-1 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-2 py-1.5 text-[10px] font-semibold text-[var(--bd-text-muted)] hover:border-[var(--bd-accent-border)] hover:text-[var(--bd-text)] transition"
+            >
+              <LayoutTemplate className="h-3 w-3" />
+              Templates
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setShowProjectsPanel((v) => !v);
+                if (!showProjectsPanel) void refreshProjectList();
+              }}
+              className="inline-flex items-center gap-1 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-2 py-1.5 text-[10px] font-semibold text-[var(--bd-text-muted)] hover:border-[var(--bd-accent-border)] hover:text-[var(--bd-text)] transition"
+            >
+              <FolderOpen className="h-3 w-3" />
+              Projects
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void startNewProject(templateMode ? { templateMode: true } : undefined)}
             disabled={projectBusy}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-300 hover:border-violet-500/40 hover:text-violet-100 transition disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-2 py-1.5 text-[10px] font-semibold text-[var(--bd-text-muted)] hover:border-[var(--bd-accent-border)] hover:text-[var(--bd-text)] transition disabled:opacity-50"
           >
             <FolderPlus className="h-3 w-3" />
             New
@@ -2725,11 +2965,7 @@ export default function EditorPage() {
               }
             }}
             disabled={projectBusy || (templateMode && (exporting || savingTemplate))}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[10px] font-semibold transition disabled:opacity-50 ${
-              templateMode
-                ? 'border border-fuchsia-500/40 bg-fuchsia-600/25 text-fuchsia-50 hover:bg-fuchsia-600/35'
-                : 'border border-violet-500/40 bg-violet-600/20 text-violet-100 hover:bg-violet-600/30'
-            }`}
+            className="inline-flex items-center gap-1 rounded-sm border border-[var(--bd-accent-border)] bg-[var(--bd-accent)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--bd-bg)] transition hover:brightness-110 disabled:opacity-50"
             title={
               templateMode
                 ? 'Save template (hook/layout always; bumper only if you added one)'
@@ -2753,15 +2989,15 @@ export default function EditorPage() {
       </div>
 
       {showDescriptionPanel && (
-        <div className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-3 space-y-2">
+        <div className="rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--bd-text-muted)]">
               Social description
             </h3>
             <button
               type="button"
               onClick={() => setShowDescriptionPanel(false)}
-              className="rounded-md p-1 text-gray-500 hover:text-white"
+              className="rounded-md p-1 text-[var(--bd-text-faint)] hover:text-[var(--bd-text)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -2771,41 +3007,49 @@ export default function EditorPage() {
             onChange={(e) => setProjectDescription(e.target.value)}
             rows={4}
             placeholder="Caption / description saved with this project…"
-            className="w-full rounded-xl border border-[#252538] bg-[#181824] px-3 py-2 text-xs text-gray-100 focus:border-violet-500 focus:outline-none"
+            className="w-full rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-3 py-2 text-xs text-[var(--bd-text)] focus:border-[var(--bd-accent)] focus:outline-none"
           />
-          <p className="text-[10px] text-gray-500">
+          <p className="text-[10px] text-[var(--bd-text-faint)]">
             Saved with the project folder so you can reuse it later for posting.
           </p>
         </div>
       )}
 
       {showProjectsPanel && (
-        <div className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-3 space-y-2">
+        <div className="rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--bd-text-muted)]">
               Project folders
             </h3>
-            <button
-              type="button"
-              onClick={() => setShowProjectsPanel(false)}
-              className="rounded-md p-1 text-gray-500 hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-1">
+              <Link
+                href="/projects"
+                className="rounded-md px-2 py-1 text-[10px] font-semibold text-[var(--bd-text-muted)] hover:text-[var(--bd-text)]"
+              >
+                All projects
+              </Link>
+              <button
+                type="button"
+                onClick={() => setShowProjectsPanel(false)}
+                className="rounded-md p-1 text-[var(--bd-text-faint)] hover:text-[var(--bd-text)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
           {projectList.length === 0 ? (
-            <p className="text-xs text-gray-500">
-              No saved projects yet. Create a YouTube clip and open it as a project, or click New.
+            <p className="text-xs text-[var(--bd-text-faint)]">
+              No saved projects yet. Create a project to upload a performance, or click New.
             </p>
           ) : (
             <div className="max-h-56 space-y-1.5 overflow-y-auto">
               {projectList.map((p) => (
                 <div
                   key={p.id}
-                  className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 ${
+                  className={`flex items-center gap-2 rounded-sm border px-2.5 py-2 ${
                     p.id === projectId
-                      ? 'border-violet-500/40 bg-violet-600/10'
-                      : 'border-[#252538] bg-[#181824]'
+                      ? 'border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)]'
+                      : 'border-[var(--bd-border)] bg-[var(--bd-surface-2)]'
                   }`}
                 >
                   <button
@@ -2816,8 +3060,8 @@ export default function EditorPage() {
                     }}
                     className="min-w-0 flex-1 text-left"
                   >
-                    <p className="truncate text-xs font-semibold text-gray-100">{p.name}</p>
-                    <p className="truncate text-[10px] text-gray-500">
+                    <p className="truncate text-xs font-semibold text-[var(--bd-text)]">{p.name}</p>
+                    <p className="truncate text-[10px] text-[var(--bd-text-faint)]">
                       {p.asset_count} media
                       {p.description ? ` · ${p.description.slice(0, 60)}` : ''}
                     </p>
@@ -2825,7 +3069,7 @@ export default function EditorPage() {
                   <button
                     type="button"
                     onClick={() => void removeProject(p.id)}
-                    className="rounded-lg border border-red-500/30 p-1.5 text-red-300 hover:bg-red-500/10 transition"
+                    className="rounded-sm border border-[var(--bd-danger)]/30 p-1.5 text-[var(--bd-danger)] hover:bg-[var(--bd-danger-dim)] transition"
                     title="Delete project folder"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -2852,12 +3096,12 @@ export default function EditorPage() {
       <div className="flex flex-1 gap-3 min-h-0">
         {/* Media bin */}
         {mediaSidebarOpen ? (
-          <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-[#1e1e2d] bg-[#12121a] lg:w-[240px]">
-            <div className="flex items-center justify-between gap-2 border-b border-[#1e1e2d] px-3 py-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
-                <FolderOpen className="h-3.5 w-3.5 text-violet-400" />
+          <aside className="flex w-full shrink-0 flex-col overflow-hidden rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] lg:w-[240px]">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--bd-border)] px-3 py-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--bd-text-muted)] flex items-center gap-1.5">
+                <FolderOpen className="h-3.5 w-3.5 text-[var(--bd-accent)]" />
                 Media
-                <span className="font-mono font-medium normal-case tracking-normal text-gray-500">
+                <span className="font-mono font-medium normal-case tracking-normal text-[var(--bd-text-faint)]">
                   ({assets.length})
                 </span>
               </span>
@@ -2866,7 +3110,7 @@ export default function EditorPage() {
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={importing}
-                  className="inline-flex items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-600/15 px-2 py-1 text-[10px] font-semibold text-violet-100 hover:bg-violet-600/25 transition disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-sm border border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)] px-2 py-1 text-[10px] font-semibold text-[var(--bd-text)] hover:bg-[var(--bd-accent)]/20 transition disabled:opacity-50"
                   title="Import videos or audio (mp3) into Media"
                 >
                   <Upload className="h-3 w-3" />
@@ -2875,7 +3119,7 @@ export default function EditorPage() {
                 <button
                   type="button"
                   onClick={() => setMediaSidebarOpen(false)}
-                  className="rounded-lg border border-[#252538] p-1 text-gray-500 hover:border-violet-500/40 hover:text-violet-200 transition"
+                  className="rounded-sm border border-[var(--bd-border)] p-1 text-[var(--bd-text-faint)] hover:border-[var(--bd-accent-border)] hover:text-[var(--bd-accent)] transition"
                   title="Collapse media sidebar"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
@@ -2894,13 +3138,13 @@ export default function EditorPage() {
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex h-36 w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#252538] text-center text-[11px] text-gray-500 hover:border-violet-500/40 hover:text-violet-200 transition"
+                  className="flex h-36 w-full flex-col items-center justify-center gap-2 rounded-sm border border-dashed border-[var(--bd-border)] text-center text-[11px] text-[var(--bd-text-faint)] hover:border-[var(--bd-accent-border)] hover:text-[var(--bd-accent)] transition"
                 >
                   <Upload className="h-5 w-5 opacity-60" />
                   <span>
                     Drop video or mp3 here
                     <br />
-                    or click <span className="text-violet-300">Add</span>
+                    or click <span className="text-[var(--bd-accent)]">Add</span>
                   </span>
                 </button>
               ) : (
@@ -2919,10 +3163,10 @@ export default function EditorPage() {
                         setDraggingAsset(false);
                         setDropLane(null);
                       }}
-                      className={`group flex cursor-grab items-center gap-2 rounded-xl border p-2 transition active:cursor-grabbing ${
+                      className={`group flex cursor-grab items-center gap-2 rounded-sm border p-2 transition active:cursor-grabbing ${
                         isDynamicClipAsset(asset)
-                          ? 'border-fuchsia-500/40 bg-fuchsia-600/10 hover:border-fuchsia-400/50'
-                          : 'border-[#252538] bg-[#181824] hover:border-violet-500/30'
+                          ? 'border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)] hover:border-[var(--bd-accent-border)]'
+                          : 'border-[var(--bd-border)] bg-[var(--bd-surface-2)] hover:border-[var(--bd-accent-border)]'
                       }`}
                       title={
                         isDynamicClipAsset(asset)
@@ -2932,7 +3176,7 @@ export default function EditorPage() {
                           : 'Drag onto a timeline lane'
                       }
                     >
-                      <div className="relative flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-black pointer-events-none">
+                      <div className="relative flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-sm bg-black pointer-events-none">
                         {asset.kind === 'audio' ? (
                           <Music className="h-5 w-5 text-emerald-400/80" />
                         ) : (
@@ -2945,10 +3189,10 @@ export default function EditorPage() {
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[11px] font-medium text-gray-200">
+                        <p className="truncate text-[11px] font-medium text-[var(--bd-text)]">
                           {asset.name}
                         </p>
-                        <p className="font-mono text-[10px] text-gray-500">
+                        <p className="font-mono text-[10px] text-[var(--bd-text-faint)]">
                           {formatTimecode(asset.duration)}
                           {asset.kind === 'audio'
                             ? ' · audio'
@@ -2957,13 +3201,13 @@ export default function EditorPage() {
                               : ''}
                         </p>
                         {isDynamicClipAsset(asset) ? (
-                          <p className="text-[9px] text-fuchsia-300/90 mt-0.5">
+                          <p className="text-[9px] text-[var(--bd-accent)]/90 mt-0.5">
                             {asset.kind === 'audio'
                               ? 'Dynamic MP3 — use on A under Dynamic (excluded from bumper Save)'
                               : 'Stand-in for layout — Process replaces with the real moment MP4/MP3'}
                           </p>
                         ) : (
-                          <p className="text-[9px] text-violet-300/80 mt-0.5">
+                          <p className="text-[9px] text-[var(--bd-accent)]/80 mt-0.5">
                             {asset.kind === 'audio'
                               ? templateMode
                                 ? 'Bumper MP3 — drag under your bumper on A1'
@@ -2981,7 +3225,7 @@ export default function EditorPage() {
                               void extractAssetMp3(asset);
                             }}
                             disabled={extractingAssetId === asset.id}
-                            className="rounded-md p-1 text-gray-600 hover:text-sky-300 transition disabled:opacity-50"
+                            className="rounded-md p-1 text-[var(--bd-text-faint)] hover:text-sky-300 transition disabled:opacity-50"
                             title={
                               isDynamicClipAsset(asset)
                                 ? 'Strip Dynamic audio → MP3 for the A lane (preview; not baked into bumper)'
@@ -3001,7 +3245,7 @@ export default function EditorPage() {
                             e.stopPropagation();
                             void removeMediaAsset(asset.id);
                           }}
-                          className="rounded-md p-1 text-gray-600 hover:text-red-300 transition"
+                          className="rounded-md p-1 text-[var(--bd-text-faint)] hover:text-[var(--bd-danger)] transition"
                           title="Remove from media / project folder"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -3013,7 +3257,7 @@ export default function EditorPage() {
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={importing}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#252538] px-3 py-2.5 text-[11px] text-gray-500 hover:border-violet-500/40 hover:text-violet-200 transition disabled:opacity-50"
+                    className="flex w-full items-center justify-center gap-1.5 rounded-sm border border-dashed border-[var(--bd-border)] px-3 py-2.5 text-[11px] text-[var(--bd-text-faint)] hover:border-[var(--bd-accent-border)] hover:text-[var(--bd-accent)] transition disabled:opacity-50"
                   >
                     <Upload className="h-3.5 w-3.5" />
                     Add more media
@@ -3021,12 +3265,12 @@ export default function EditorPage() {
                 </>
               )}
             </div>
-            <div className="space-y-1.5 border-t border-[#1e1e2d] p-2">
+            <div className="space-y-1.5 border-t border-[var(--bd-border)] p-2">
               <button
                 type="button"
                 onClick={() => void exportSequence()}
                 disabled={exporting || exportingMp3 || clips.length === 0}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#252538] bg-[#181824] px-2 py-2 text-[10px] font-semibold text-gray-400 hover:border-violet-500/30 hover:text-violet-200 transition disabled:opacity-40"
+                className="flex w-full items-center justify-center gap-1.5 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-2 py-2 text-[10px] font-semibold text-[var(--bd-text-muted)] hover:border-[var(--bd-accent-border)] hover:text-[var(--bd-accent)] transition disabled:opacity-40"
                 title="Export preview as MP4 (video + audio + captions)"
               >
                 <Download className="h-3 w-3" />
@@ -3036,20 +3280,32 @@ export default function EditorPage() {
                 type="button"
                 onClick={() => void exportTimelineMp3()}
                 disabled={exporting || exportingMp3 || clips.length === 0}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#252538] bg-[#181824] px-2 py-2 text-[10px] font-semibold text-gray-400 hover:border-sky-500/30 hover:text-sky-200 transition disabled:opacity-40"
+                className="flex w-full items-center justify-center gap-1.5 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-2 py-2 text-[10px] font-semibold text-[var(--bd-text-muted)] hover:border-sky-500/30 hover:text-sky-200 transition disabled:opacity-40"
                 title="Export timeline audio as MP3"
               >
                 <Music className="h-3 w-3" />
                 {exportingMp3 ? 'Exporting…' : 'Export MP3'}
               </button>
+              {!templateMode && (
+                <button
+                  type="button"
+                  onClick={() => setShowPublishPanel(true)}
+                  disabled={clips.length === 0}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-2 py-2 text-[10px] font-semibold text-[var(--bd-text-muted)] hover:border-teal-500/30 hover:text-teal-200 transition disabled:opacity-40"
+                  title="Caption, privacy, export or publish"
+                >
+                  <Share2 className="h-3 w-3" />
+                  Publish
+                </button>
+              )}
             </div>
           </aside>
         ) : (
-          <aside className="flex w-11 shrink-0 flex-col items-center gap-2 rounded-2xl border border-[#1e1e2d] bg-[#12121a] py-2">
+          <aside className="flex w-11 shrink-0 flex-col items-center gap-2 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] py-2">
             <button
               type="button"
               onClick={() => setMediaSidebarOpen(true)}
-              className="rounded-lg border border-[#252538] p-1.5 text-gray-400 hover:border-violet-500/40 hover:text-violet-200 transition"
+              className="rounded-sm border border-[var(--bd-border)] p-1.5 text-[var(--bd-text-muted)] hover:border-[var(--bd-accent-border)] hover:text-[var(--bd-accent)] transition"
               title="Expand media sidebar"
             >
               <ChevronRight className="h-3.5 w-3.5" />
@@ -3057,18 +3313,18 @@ export default function EditorPage() {
             <button
               type="button"
               onClick={() => setMediaSidebarOpen(true)}
-              className="flex flex-col items-center gap-1 rounded-lg px-1 py-2 text-gray-500 hover:text-violet-200 transition"
+              className="flex flex-col items-center gap-1 rounded-sm px-1 py-2 text-[var(--bd-text-faint)] hover:text-[var(--bd-accent)] transition"
               title="Expand media sidebar"
             >
-              <FolderOpen className="h-3.5 w-3.5 text-violet-400" />
-              <span className="font-mono text-[9px] text-gray-500">{assets.length}</span>
+              <FolderOpen className="h-3.5 w-3.5 text-[var(--bd-accent)]" />
+              <span className="font-mono text-[9px] text-[var(--bd-text-faint)]">{assets.length}</span>
             </button>
             <div className="mt-auto flex flex-col items-center gap-1.5 px-1 pb-1">
               <button
                 type="button"
                 onClick={() => void exportSequence()}
                 disabled={exporting || exportingMp3 || clips.length === 0}
-                className="rounded-lg border border-[#252538] p-1.5 text-gray-500 hover:border-violet-500/30 hover:text-violet-200 transition disabled:opacity-40"
+                className="rounded-sm border border-[var(--bd-border)] p-1.5 text-[var(--bd-text-faint)] hover:border-[var(--bd-accent-border)] hover:text-[var(--bd-accent)] transition disabled:opacity-40"
                 title="Export MP4"
               >
                 <Download className="h-3.5 w-3.5" />
@@ -3077,7 +3333,7 @@ export default function EditorPage() {
                 type="button"
                 onClick={() => void exportTimelineMp3()}
                 disabled={exporting || exportingMp3 || clips.length === 0}
-                className="rounded-lg border border-[#252538] p-1.5 text-gray-500 hover:border-sky-500/30 hover:text-sky-200 transition disabled:opacity-40"
+                className="rounded-sm border border-[var(--bd-border)] p-1.5 text-[var(--bd-text-faint)] hover:border-sky-500/30 hover:text-sky-200 transition disabled:opacity-40"
                 title="Export MP3"
               >
                 <Music className="h-3.5 w-3.5" />
@@ -3088,12 +3344,12 @@ export default function EditorPage() {
 
         {/* Preview */}
         <section className="flex min-w-0 flex-1 flex-col gap-3 min-h-0">
-          <div className="relative rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-3">
+          <div className="relative rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] p-3">
             <div className="flex justify-center">
-              <div className="relative aspect-[9/16] h-[min(72vh,780px)] w-auto max-w-full overflow-hidden rounded-xl bg-black">
+              <div className="relative aspect-[9/16] h-[min(72vh,780px)] w-auto max-w-full overflow-hidden rounded-sm bg-black">
               <audio ref={audioRef} preload="auto" className="hidden" />
               {clips.length === 0 ? (
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-gray-500">
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-[var(--bd-text-faint)]">
                   <Film className="h-10 w-10 opacity-40" />
                   <p className="text-sm">Add media to the timeline to preview</p>
                 </div>
@@ -3110,7 +3366,7 @@ export default function EditorPage() {
                   {!activeAsset && activeAudioAsset ? (
                     <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0a0a12]">
                       <Music className="h-12 w-12 text-emerald-400/80" />
-                      <p className="max-w-[80%] truncate text-sm text-gray-300">
+                      <p className="max-w-[80%] truncate text-sm text-[var(--bd-text-muted)]">
                         {activeAudioAsset.name}
                       </p>
                       <p className="text-[11px] uppercase tracking-wider text-emerald-500/70">
@@ -3142,36 +3398,36 @@ export default function EditorPage() {
                   </p>
                 </div>
               ) : null}
-              <div className="absolute bottom-2 left-2 rounded-full bg-black/70 px-2.5 py-1 font-mono text-[11px] text-white border border-white/10">
+              <div className="absolute bottom-2 left-2 rounded-full bg-black/70 px-2.5 py-1 font-mono text-[11px] text-[var(--bd-text)] border border-white/10">
                 {formatTimecode(playhead)} / {formatTimecode(totalDuration)}
               </div>
               </div>
             </div>
 
             {showCaptionPanel && (
-              <div className="mt-3 rounded-xl border border-[#252538] bg-[#181824] p-3 space-y-3">
+              <div className="mt-3 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] p-3 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-gray-400 flex items-center gap-1.5">
+                  <h3 className="text-[11px] font-bold uppercase tracking-wider text-[var(--bd-text-muted)] flex items-center gap-1.5">
                     <Type className="h-3.5 w-3.5 text-amber-300" />
                     Caption
                   </h3>
                   <button
                     type="button"
                     onClick={() => setShowCaptionPanel(false)}
-                    className="rounded-md p-1 text-gray-500 hover:text-white transition"
+                    className="rounded-md p-1 text-[var(--bd-text-faint)] hover:text-[var(--bd-text)] transition"
                     title="Hide caption settings"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-[#252538] bg-[#12121a] px-3 py-2">
+                <div className="flex items-center justify-between gap-3 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] px-3 py-2">
                   <div className="min-w-0">
-                    <p className="text-[11px] font-semibold text-amber-100 flex items-center gap-1.5">
+                    <p className="text-[11px] font-semibold text-[var(--bd-warning)] flex items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5 shrink-0" />
                       AI caption
                     </p>
-                    <p className="text-[10px] text-gray-500">
+                    <p className="text-[10px] text-[var(--bd-text-faint)]">
                       {aiCaptionOn
                         ? 'Prompt writes the social caption from clip data'
                         : 'Manual overlay text only'}
@@ -3193,7 +3449,7 @@ export default function EditorPage() {
                       }
                     }}
                     className={`relative h-6 w-11 shrink-0 rounded-full transition ${
-                      aiCaptionOn ? 'bg-amber-500' : 'bg-[#2a2a3a]'
+                      aiCaptionOn ? 'bg-[var(--bd-accent)]' : 'bg-[#2a2a3a]'
                     } disabled:opacity-50`}
                     title={
                       templateMode && !templateId
@@ -3213,7 +3469,7 @@ export default function EditorPage() {
 
                 {aiCaptionOn && (
                   <div className="space-y-2">
-                    <label className="block text-[11px] font-medium text-gray-300">
+                    <label className="block text-[11px] font-medium text-[var(--bd-text-muted)]">
                       Custom prompt
                     </label>
                     <textarea
@@ -3226,10 +3482,10 @@ export default function EditorPage() {
                       }}
                       rows={4}
                       placeholder="Write a hype TikTok caption from this DJ moment. Mention the vibe of {title}."
-                      className="w-full rounded-xl border border-[#252538] bg-[#12121a] px-3 py-2 text-xs text-white placeholder:text-gray-600 focus:border-amber-500 focus:outline-none"
+                      className="w-full rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] px-3 py-2 text-xs text-[var(--bd-text)] placeholder:text-[var(--bd-text-faint)] focus:border-[var(--bd-accent)] focus:outline-none"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[10px] text-gray-500">
+                      <p className="text-[10px] text-[var(--bd-text-faint)]">
                         Use {'{title}'}, {'{comment}'}, {'{timestamp}'}, or{' '}
                         {'{comments}'}. Clip data is always attached.
                       </p>
@@ -3240,7 +3496,7 @@ export default function EditorPage() {
                           onClick={() =>
                             void persistCaptionPrompt(captionPrompt, true)
                           }
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/25 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-sm border border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)] px-2 py-1 text-[10px] font-semibold text-[var(--bd-warning)] hover:bg-[var(--bd-accent)]/20 disabled:opacity-50"
                         >
                           {savingCaptionPrompt ? (
                             <Loader2 className="h-3 w-3 animate-spin" />
@@ -3250,7 +3506,7 @@ export default function EditorPage() {
                           Save prompt
                         </button>
                       ) : (
-                        <p className="text-[10px] text-amber-200/80">
+                        <p className="text-[10px] text-[var(--bd-warning)]">
                           Save template to keep this prompt
                         </p>
                       )}
@@ -3259,13 +3515,13 @@ export default function EditorPage() {
                 )}
 
                 {!selectedCaption ? (
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-[var(--bd-text-faint)]">
                     Select an Aa block on the timeline, or hit Caption to add one at the playhead.
                   </p>
                 ) : (
                   <>
                     <div>
-                      <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                      <label className="block text-[11px] font-medium text-[var(--bd-text-muted)] mb-1">
                         {aiCaptionOn
                           ? 'Preview text (AI fills the real caption on Process)'
                           : 'Text (only shows while the Aa block covers the playhead)'}
@@ -3275,18 +3531,18 @@ export default function EditorPage() {
                         value={selectedCaption.text}
                         onChange={(e) => updateSelectedCaptionText(e.target.value)}
                         placeholder="THIS DROP HITS DIFFERENT"
-                        className="w-full rounded-xl border border-[#252538] bg-[#12121a] px-3 py-2 text-xs text-white uppercase focus:border-amber-500 focus:outline-none"
+                        className="w-full rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] px-3 py-2 text-xs text-[var(--bd-text)] uppercase focus:border-[var(--bd-accent)] focus:outline-none"
                       />
                     </div>
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                       <div>
-                        <label className="block text-[10px] font-medium text-gray-400 mb-1">
+                        <label className="block text-[10px] font-medium text-[var(--bd-text-muted)] mb-1">
                           Font
                         </label>
                         <select
                           value={hookFont}
                           onChange={(e) => setHookFont(e.target.value)}
-                          className="w-full rounded-lg border border-[#252538] bg-[#12121a] px-2 py-1.5 text-[11px] text-white focus:border-amber-500 focus:outline-none"
+                          className="w-full rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] px-2 py-1.5 text-[11px] text-[var(--bd-text)] focus:border-[var(--bd-accent)] focus:outline-none"
                         >
                           {OVERLAY_FONTS.map((opt) => (
                             <option key={opt.value} value={opt.value}>
@@ -3296,13 +3552,13 @@ export default function EditorPage() {
                         </select>
                       </div>
                       <div>
-                        <label className="block text-[10px] font-medium text-gray-400 mb-1">
+                        <label className="block text-[10px] font-medium text-[var(--bd-text-muted)] mb-1">
                           Style
                         </label>
                         <select
                           value={hookStyle}
                           onChange={(e) => setHookStyle(e.target.value)}
-                          className="w-full rounded-lg border border-[#252538] bg-[#12121a] px-2 py-1.5 text-[11px] text-white focus:border-amber-500 focus:outline-none"
+                          className="w-full rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] px-2 py-1.5 text-[11px] text-[var(--bd-text)] focus:border-[var(--bd-accent)] focus:outline-none"
                         >
                           {OVERLAY_STYLES.map((opt) => (
                             <option key={opt.value} value={opt.value}>
@@ -3312,9 +3568,9 @@ export default function EditorPage() {
                         </select>
                       </div>
                       <div>
-                        <div className="mb-1 flex justify-between text-[10px] text-gray-400">
+                        <div className="mb-1 flex justify-between text-[10px] text-[var(--bd-text-muted)]">
                           <label htmlFor="editor-hook-size">Size</label>
-                          <span className="font-mono text-amber-200">{hookFontSize}px</span>
+                          <span className="font-mono text-[var(--bd-warning)]">{hookFontSize}px</span>
                         </div>
                         <input
                           id="editor-hook-size"
@@ -3328,9 +3584,9 @@ export default function EditorPage() {
                         />
                       </div>
                       <div>
-                        <div className="mb-1 flex justify-between text-[10px] text-gray-400">
+                        <div className="mb-1 flex justify-between text-[10px] text-[var(--bd-text-muted)]">
                           <label htmlFor="editor-hook-y">Height</label>
-                          <span className="font-mono text-amber-200">{hookTextY}%</span>
+                          <span className="font-mono text-[var(--bd-warning)]">{hookTextY}%</span>
                         </div>
                         <input
                           id="editor-hook-y"
@@ -3344,7 +3600,7 @@ export default function EditorPage() {
                         />
                       </div>
                     </div>
-                    <p className="text-[10px] text-gray-500">
+                    <p className="text-[10px] text-[var(--bd-text-faint)]">
                       Drag the Aa block to place it · double-click then drag ends to set how long it shows
                     </p>
                   </>
@@ -3354,13 +3610,13 @@ export default function EditorPage() {
           </div>
 
           {/* Timeline */}
-          <div className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1e1e2d] px-3 py-2">
+          <div className="rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--bd-border)] px-3 py-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => seekTimeline(0)}
-                  className="rounded-lg border border-[#252538] bg-[#181824] p-1.5 text-gray-300 hover:text-white transition"
+                  className="rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] p-1.5 text-[var(--bd-text-muted)] hover:text-[var(--bd-text)] transition"
                   title="Go to start"
                 >
                   <SkipBack className="h-3.5 w-3.5" />
@@ -3373,7 +3629,7 @@ export default function EditorPage() {
                   }}
                   onClick={togglePlayWithReturn}
                   disabled={clips.length === 0}
-                  className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-violet-500 transition disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-sm bg-[var(--bd-accent)] px-2.5 py-1.5 text-[10px] font-bold text-[var(--bd-bg)] hover:brightness-110 transition disabled:opacity-50"
                   title="Space · play / stop & return"
                 >
                   {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
@@ -3383,7 +3639,7 @@ export default function EditorPage() {
                   type="button"
                   onClick={splitAtPlayhead}
                   disabled={!selectedClip && clips.length === 0}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1.5 text-[10px] font-semibold text-gray-200 hover:border-violet-500/40 transition disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-2 py-1.5 text-[10px] font-semibold text-[var(--bd-text)] hover:border-[var(--bd-accent-border)] transition disabled:opacity-50"
                   title="Split at playhead"
                 >
                   <Scissors className="h-3 w-3" />
@@ -3393,7 +3649,7 @@ export default function EditorPage() {
                   type="button"
                   onClick={() => nudgeSelectedTime(-1)}
                   disabled={selectedClipIds.length === 0}
-                  className="rounded-lg border border-[#252538] bg-[#181824] p-1.5 text-gray-300 hover:text-white transition disabled:opacity-40"
+                  className="rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] p-1.5 text-[var(--bd-text-muted)] hover:text-[var(--bd-text)] transition disabled:opacity-40"
                   title="Nudge selected earlier (−0.5s)"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
@@ -3402,7 +3658,7 @@ export default function EditorPage() {
                   type="button"
                   onClick={() => nudgeSelectedTime(1)}
                   disabled={selectedClipIds.length === 0}
-                  className="rounded-lg border border-[#252538] bg-[#181824] p-1.5 text-gray-300 hover:text-white transition disabled:opacity-40"
+                  className="rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] p-1.5 text-[var(--bd-text-muted)] hover:text-[var(--bd-text)] transition disabled:opacity-40"
                   title="Nudge selected later (+0.5s)"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
@@ -3411,7 +3667,7 @@ export default function EditorPage() {
                   type="button"
                   onClick={() => moveSelectedLane(1)}
                   disabled={selectedClipIds.length === 0}
-                  className="rounded-lg border border-[#252538] bg-[#181824] p-1.5 text-gray-300 hover:text-white transition disabled:opacity-40"
+                  className="rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] p-1.5 text-[var(--bd-text-muted)] hover:text-[var(--bd-text)] transition disabled:opacity-40"
                   title="Move selected up a lane"
                 >
                   <ChevronUp className="h-3.5 w-3.5" />
@@ -3420,7 +3676,7 @@ export default function EditorPage() {
                   type="button"
                   onClick={() => moveSelectedLane(-1)}
                   disabled={selectedClipIds.length === 0}
-                  className="rounded-lg border border-[#252538] bg-[#181824] p-1.5 text-gray-300 hover:text-white transition disabled:opacity-40"
+                  className="rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] p-1.5 text-[var(--bd-text-muted)] hover:text-[var(--bd-text)] transition disabled:opacity-40"
                   title="Move selected down a lane"
                 >
                   <ChevronDown className="h-3.5 w-3.5" />
@@ -3429,16 +3685,16 @@ export default function EditorPage() {
                   type="button"
                   onClick={removeSelected}
                   disabled={selectedClipIds.length === 0 && !selectedCaptionId}
-                  className="rounded-lg border border-red-500/30 bg-red-950/40 p-1.5 text-red-300 hover:bg-red-900/50 transition disabled:opacity-40"
+                  className="rounded-sm border border-[var(--bd-danger)]/30 bg-red-950/40 p-1.5 text-[var(--bd-danger)] hover:bg-red-900/50 transition disabled:opacity-40"
                   title="Delete selected (Del) · Undo Ctrl+Z"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
-                <span className="mx-1 hidden h-4 w-px bg-[#252538] sm:block" aria-hidden />
+                <span className="mx-1 hidden h-4 w-px bg-[var(--bd-border)] sm:block" aria-hidden />
                 <button
                   type="button"
                   onClick={() => addCaptionAtPlayhead()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/25 transition"
+                  className="inline-flex items-center gap-1 rounded-sm border border-amber-500/35 bg-[var(--bd-accent-dim)] px-2 py-1 text-[10px] font-semibold text-[var(--bd-warning)] hover:bg-[var(--bd-accent)]/20 transition"
                   title="Add caption at playhead"
                 >
                   <Type className="h-3 w-3" />
@@ -3447,7 +3703,7 @@ export default function EditorPage() {
                 <button
                   type="button"
                   onClick={addLane}
-                  className="inline-flex items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-600/15 px-2 py-1 text-[10px] font-semibold text-violet-100 hover:bg-violet-600/25 transition"
+                  className="inline-flex items-center gap-1 rounded-sm border border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)] px-2 py-1 text-[10px] font-semibold text-[var(--bd-text)] hover:bg-[var(--bd-accent)]/20 transition"
                   title="Add video lane"
                 >
                   <Plus className="h-3 w-3" />
@@ -3456,7 +3712,7 @@ export default function EditorPage() {
                 <button
                   type="button"
                   onClick={addAudioLane}
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-600/15 px-2 py-1 text-[10px] font-semibold text-emerald-100 hover:bg-emerald-600/25 transition"
+                  className="inline-flex items-center gap-1 rounded-sm border border-emerald-500/35 bg-emerald-600/15 px-2 py-1 text-[10px] font-semibold text-emerald-100 hover:bg-emerald-600/25 transition"
                   title="Add audio lane"
                 >
                   <Plus className="h-3 w-3" />
@@ -3465,14 +3721,14 @@ export default function EditorPage() {
                 <button
                   type="button"
                   onClick={removeLane}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#252538] bg-[#181824] px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white transition"
+                  className="inline-flex items-center gap-1 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-2 py-1 text-[10px] font-semibold text-[var(--bd-text-muted)] hover:text-[var(--bd-text)] transition"
                   title="Remove active lane (V or A)"
                 >
                   <Minus className="h-3 w-3" />
                   Remove lane
                 </button>
               </div>
-              <div className="flex items-center gap-3 text-[10px] text-gray-400">
+              <div className="flex items-center gap-3 text-[10px] text-[var(--bd-text-muted)]">
                 <span>Zoom</span>
                 <input
                   type="range"
@@ -3488,7 +3744,7 @@ export default function EditorPage() {
             <div className="overflow-x-auto p-3">
               <div
                 ref={trackRef}
-                className="relative select-none rounded-xl bg-[#0a0a0f] border border-[#1e1e2d] overflow-hidden"
+                className="relative select-none rounded-sm bg-[#0a0a0f] border border-[var(--bd-border)] overflow-hidden"
                 style={{ width: trackWidth }}
                 onClick={(e) => {
                   if (
@@ -3506,9 +3762,9 @@ export default function EditorPage() {
                 }}
               >
                 {/* Time ruler */}
-                <div className="relative h-7 border-b border-[#1e1e2d] bg-[#12121a]">
+                <div className="relative h-7 border-b border-[var(--bd-border)] bg-[var(--bd-surface)]">
                   <div
-                    className="absolute inset-y-0 left-0 flex items-center justify-center border-r border-[#1e1e2d] text-[9px] font-bold uppercase tracking-wider text-gray-500"
+                    className="absolute inset-y-0 left-0 flex items-center justify-center border-r border-[var(--bd-border)] text-[9px] font-bold uppercase tracking-wider text-[var(--bd-text-faint)]"
                     style={{ width: LANE_GUTTER_PX }}
                   >
                     Time
@@ -3520,7 +3776,7 @@ export default function EditorPage() {
                       style={{ left: LANE_GUTTER_PX + t * pps }}
                     >
                       <div className="h-full w-px bg-[#2a2a40]" />
-                      <span className="absolute top-1 left-1 font-mono text-[9px] text-gray-500">
+                      <span className="absolute top-1 left-1 font-mono text-[9px] text-[var(--bd-text-faint)]">
                         {formatRulerLabel(t)}
                       </span>
                     </div>
@@ -3536,7 +3792,7 @@ export default function EditorPage() {
                 >
                   {/* Caption / text overlay lane */}
                   <div
-                    className="absolute left-0 right-0 border-b border-amber-500/20 bg-amber-500/[0.04]"
+                    className="absolute left-0 right-0 border-b border-amber-500/20 bg-[var(--bd-accent)]/[0.04]"
                     style={{ top: 0, height: CAPTION_LANE_HEIGHT_PX }}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -3552,7 +3808,7 @@ export default function EditorPage() {
                     }}
                   >
                     <div
-                      className="absolute inset-y-0 left-0 z-[15] flex items-center justify-center border-r border-[#1e1e2d] bg-[#12121a] text-[10px] font-bold text-amber-300/80 pointer-events-none"
+                      className="absolute inset-y-0 left-0 z-[15] flex items-center justify-center border-r border-[var(--bd-border)] bg-[var(--bd-surface)] text-[10px] font-bold text-amber-300/80 pointer-events-none"
                       style={{ width: LANE_GUTTER_PX }}
                     >
                       Aa
@@ -3560,12 +3816,12 @@ export default function EditorPage() {
                     {rulerTicks.map((t) => (
                       <div
                         key={`grid-cap-${t}`}
-                        className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#14141c]"
+                        className="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--bd-border-subtle)]"
                         style={{ left: LANE_GUTTER_PX + t * pps }}
                       />
                     ))}
                     {captions.length === 0 && (
-                      <p className="pointer-events-none absolute inset-y-0 left-[64px] right-2 flex items-center text-[10px] text-amber-200/40">
+                      <p className="pointer-events-none absolute inset-y-0 left-[64px] right-2 flex items-center text-[10px] text-[var(--bd-warning)]/40">
                         Double-click to add caption · or use Add caption
                       </p>
                     )}
@@ -3602,12 +3858,12 @@ export default function EditorPage() {
                         }}
                         className={`absolute rounded-md border text-left touch-none ${
                           cropping
-                            ? 'border-amber-300 bg-amber-500/40 z-[16] cursor-default ring-1 ring-amber-300/50'
+                            ? 'border-amber-300 bg-[var(--bd-accent)]/40 z-[16] cursor-default ring-1 ring-amber-300/50'
                             : draggingCaptionId === caption.id
-                              ? 'border-amber-300 bg-amber-500/35 z-[20] cursor-grabbing'
+                              ? 'border-amber-300 bg-[var(--bd-accent)]/35 z-[20] cursor-grabbing'
                               : active
-                                ? 'border-amber-400/80 bg-amber-500/30 z-[14] cursor-grab'
-                                : 'border-amber-500/35 bg-amber-500/20 z-[11] cursor-grab hover:border-amber-400/60'
+                                ? 'border-[var(--bd-warning)]/80 bg-[var(--bd-accent)]/30 z-[14] cursor-grab'
+                                : 'border-amber-500/35 bg-[var(--bd-accent)]/20 z-[11] cursor-grab hover:border-[var(--bd-warning)]/60'
                         }`}
                         style={{
                           left,
@@ -3666,9 +3922,9 @@ export default function EditorPage() {
                     return (
                       <div
                         key={`lane-${lane}`}
-                        className={`absolute left-0 right-0 border-b border-[#1e1e2d] transition-colors ${
+                        className={`absolute left-0 right-0 border-b border-[var(--bd-border)] transition-colors ${
                           isDropTarget
-                            ? 'bg-violet-600/25 ring-1 ring-inset ring-violet-400/50'
+                            ? 'bg-[var(--bd-accent-dim)] ring-1 ring-inset ring-[var(--bd-accent)]/50'
                             : 'bg-transparent'
                         }`}
                         style={{ top, height: LANE_HEIGHT_PX }}
@@ -3686,12 +3942,12 @@ export default function EditorPage() {
                         onDrop={(e) => onLaneDrop(e, lane)}
                       >
                         <div
-                          className={`absolute inset-y-0 left-0 z-[15] flex flex-col items-center justify-center gap-0.5 border-r border-[#1e1e2d] text-[10px] font-bold ${
+                          className={`absolute inset-y-0 left-0 z-[15] flex flex-col items-center justify-center gap-0.5 border-r border-[var(--bd-border)] text-[10px] font-bold ${
                             isDropTarget
-                              ? 'bg-violet-600/40 text-violet-100'
+                              ? 'bg-[var(--bd-accent)]/40 text-[var(--bd-text)]'
                               : mutedLanes.has(lane)
-                                ? 'bg-[#12121a] text-rose-400/80'
-                                : 'bg-[#12121a] text-gray-500'
+                                ? 'bg-[var(--bd-surface)] text-rose-400/80'
+                                : 'bg-[var(--bd-surface)] text-[var(--bd-text-faint)]'
                           }`}
                           style={{ width: LANE_GUTTER_PX }}
                         >
@@ -3707,7 +3963,7 @@ export default function EditorPage() {
                             className={`rounded p-0.5 transition ${
                               mutedLanes.has(lane)
                                 ? 'text-rose-400 hover:text-rose-300'
-                                : 'text-gray-500 hover:text-gray-300'
+                                : 'text-[var(--bd-text-faint)] hover:text-[var(--bd-text-muted)]'
                             }`}
                             title={
                               mutedLanes.has(lane)
@@ -3726,7 +3982,7 @@ export default function EditorPage() {
                         {rulerTicks.map((t) => (
                           <div
                             key={`grid-${lane}-${t}`}
-                            className="pointer-events-none absolute top-0 bottom-0 w-px bg-[#14141c]"
+                            className="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--bd-border-subtle)]"
                             style={{ left: LANE_GUTTER_PX + t * pps }}
                           />
                         ))}
@@ -3786,8 +4042,8 @@ export default function EditorPage() {
                             isDropTarget
                               ? 'bg-emerald-600/40 text-emerald-50'
                               : mutedLanes.has(lane)
-                                ? 'bg-[#0c1210] text-rose-400/80'
-                                : 'bg-[#0c1210] text-emerald-500/80'
+                                ? 'bg-[var(--bd-surface)] text-rose-400/80'
+                                : 'bg-[var(--bd-surface)] text-emerald-500/80'
                           }`}
                           style={{ width: LANE_GUTTER_PX }}
                         >
@@ -3837,7 +4093,7 @@ export default function EditorPage() {
                       style={{ left: mark.left }}
                     >
                       <div className="h-full w-px bg-amber-400/50" />
-                      <span className="absolute top-1 left-1 rounded bg-amber-500/15 px-1 py-0.5 text-[8px] font-bold uppercase tracking-wide text-amber-200/90 border border-amber-500/25">
+                      <span className="absolute top-1 left-1 rounded bg-[var(--bd-accent-dim)] px-1 py-0.5 text-[8px] font-bold uppercase tracking-wide text-[var(--bd-warning)]/90 border border-amber-500/25">
                         {mark.label}
                       </span>
                     </div>
@@ -3883,25 +4139,25 @@ export default function EditorPage() {
                             seekTimeline(clip.start);
                           }
                         }}
-                        className={`absolute rounded-lg border text-left touch-none ${
+                        className={`absolute rounded-sm border text-left touch-none ${
                           draggingAsset ? 'pointer-events-none' : ''
                         } ${
                           cropping
                             ? asset?.kind === 'audio'
-                              ? 'border-amber-400 bg-emerald-600/45 z-[14] cursor-default ring-1 ring-amber-400/40'
-                              : 'border-amber-400 bg-violet-600/50 z-[14] cursor-default ring-1 ring-amber-400/40'
+                              ? 'border-[var(--bd-warning)] bg-emerald-600/45 z-[14] cursor-default ring-1 ring-[var(--bd-warning)]/40'
+                              : 'border-[var(--bd-warning)] bg-[var(--bd-accent)]/50 z-[14] cursor-default ring-1 ring-[var(--bd-warning)]/40'
                             : draggingClipId === clip.id ||
                                 (draggingClipId != null && active)
                               ? asset?.kind === 'audio'
                                 ? 'border-emerald-400 bg-emerald-600/45 z-[20] cursor-grabbing ring-1 ring-emerald-400/50'
-                                : 'border-violet-400 bg-violet-600/45 z-[20] cursor-grabbing ring-1 ring-violet-400/50'
+                                : 'border-[var(--bd-accent)] bg-[var(--bd-accent)]/45 z-[20] cursor-grabbing ring-1 ring-[var(--bd-accent)]/50'
                               : active
                                 ? asset?.kind === 'audio'
                                   ? 'border-emerald-400 bg-emerald-600/45 z-[12] cursor-grab ring-1 ring-emerald-300/30'
-                                  : 'border-violet-400 bg-violet-600/45 z-[12] cursor-grab ring-1 ring-violet-300/30'
+                                  : 'border-[var(--bd-accent)] bg-[var(--bd-accent)]/45 z-[12] cursor-grab ring-1 ring-[var(--bd-accent)]/30'
                                 : asset?.kind === 'audio'
                                   ? 'border-emerald-900/60 bg-emerald-950/40 hover:border-emerald-500/40 z-[8] cursor-grab'
-                                  : 'border-[#2a2a40] bg-[#1a1a28] hover:border-violet-500/40 z-[8] cursor-grab'
+                                  : 'border-[#2a2a40] bg-[#1a1a28] hover:border-[var(--bd-accent-border)] z-[8] cursor-grab'
                         }`}
                         style={{
                           left,
@@ -3917,7 +4173,7 @@ export default function EditorPage() {
                       >
                         <div className="flex h-full flex-col justify-between overflow-hidden px-2.5 py-1 pointer-events-none">
                           <div className="flex items-start justify-between gap-1">
-                            <p className="truncate text-[10px] font-semibold text-white flex items-center gap-1">
+                            <p className="truncate text-[10px] font-semibold text-[var(--bd-text)] flex items-center gap-1">
                               {asset?.kind === 'audio' ? (
                                 <Music className="h-3 w-3 shrink-0 text-emerald-300" />
                               ) : null}
@@ -3925,7 +4181,7 @@ export default function EditorPage() {
                             </p>
                             <span
                               className={`shrink-0 rounded bg-black/40 px-1 font-mono text-[9px] ${
-                                onAudioTrack ? 'text-emerald-200' : 'text-violet-200'
+                                onAudioTrack ? 'text-emerald-200' : 'text-[var(--bd-accent)]'
                               }`}
                             >
                               {cropping
@@ -3935,9 +4191,9 @@ export default function EditorPage() {
                                   : `V${clip.lane + 1}`}
                             </span>
                           </div>
-                          <p className="font-mono text-[9px] text-gray-400">
+                          <p className="font-mono text-[9px] text-[var(--bd-text-muted)]">
                             {formatTimecode(dur)}
-                            <span className="text-gray-600"> @ </span>
+                            <span className="text-[var(--bd-text-faint)]"> @ </span>
                             {formatRulerLabel(clip.start)}
                           </p>
                         </div>
@@ -4018,13 +4274,13 @@ export default function EditorPage() {
                       }
                     }}
                   >
-                    <div className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-fuchsia-400" />
+                    <div className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-[var(--bd-accent)]" />
                     <div
-                      className={`absolute top-0 left-1/2 -translate-x-1/2 rounded-sm bg-fuchsia-400 shadow-lg shadow-fuchsia-500/40 ${
+                      className={`absolute top-0 left-1/2 -translate-x-1/2 rounded-sm bg-[var(--bd-accent)] shadow-lg shadow-[var(--bd-accent)]/40 ${
                         draggingPlayhead ? 'h-3 w-3' : 'h-2.5 w-2.5 rotate-45'
                       }`}
                     />
-                    <div className="absolute bottom-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-fuchsia-500/20 px-1 py-0.5 font-mono text-[9px] font-semibold text-fuchsia-100 border border-fuchsia-400/40">
+                    <div className="absolute bottom-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-[var(--bd-accent-dim)] px-1 py-0.5 font-mono text-[9px] font-semibold text-[var(--bd-accent)] border border-[var(--bd-accent-border)]">
                       {formatTimecode(playhead)}
                     </div>
                   </div>
@@ -4034,6 +4290,19 @@ export default function EditorPage() {
           </div>
         </section>
       </div>
+
+      <PublishPanel
+        open={showPublishPanel}
+        onClose={() => setShowPublishPanel(false)}
+        caption={projectDescription}
+        onCaptionChange={setProjectDescription}
+        onExport={() => {
+          setShowPublishPanel(false);
+          void exportSequence();
+        }}
+        exporting={exporting}
+        canExport={clips.length > 0}
+      />
     </div>
   );
 }

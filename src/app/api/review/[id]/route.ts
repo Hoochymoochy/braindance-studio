@@ -1,13 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPosterApiBaseUrl } from '@/lib/config';
+import { authForwardHeaders } from '@/lib/posterProxy';
 import { getServiceSupabase } from '@/lib/supabase';
+import {
+  isYoutubeImportDenied,
+  requireYoutubeImportAccess,
+} from '@/lib/youtubeImportGuard';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const access = await requireYoutubeImportAccess(req);
+  if (isYoutubeImportDenied(access)) return access;
+
   const { id } = await params;
   if (!id) {
     return NextResponse.json({ success: false, error: 'Missing candidate ID' }, { status: 400 });
@@ -18,7 +26,10 @@ export async function GET(
     try {
       const res = await fetch(`${posterUrl}/api/review/${encodeURIComponent(id)}`, {
         cache: 'no-store',
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          ...authForwardHeaders(req),
+        },
       });
       const data = await res.json();
       return NextResponse.json(data, { status: res.status });

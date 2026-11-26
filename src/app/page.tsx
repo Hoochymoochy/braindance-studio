@@ -1,6 +1,5 @@
-import { redirect } from 'next/navigation';
+import { LandingPage } from '@/components/landing/LandingPage';
 
-/** Landing → Editor (primary workflow). */
 export default function HomePage() {
-  redirect('/editor');
+  return <LandingPage />;
 }

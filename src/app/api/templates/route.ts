@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPosterApiBaseUrl } from '@/lib/config';
+import { ownerForwardHeaders } from '@/lib/posterProxy';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const posterUrl = getPosterApiBaseUrl();
   if (!posterUrl) {
     return NextResponse.json(
@@ -15,7 +16,10 @@ export async function GET() {
   try {
     const res = await fetch(`${posterUrl}/api/templates`, {
       cache: 'no-store',
-      headers: { Accept: 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        ...(await ownerForwardHeaders(req)),
+      },
     });
     const data = await res.json();
     return NextResponse.json(data, { status: res.status });
@@ -41,7 +45,11 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const res = await fetch(`${posterUrl}/api/templates`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(await ownerForwardHeaders(req)),
+      },
       body: JSON.stringify(body || {}),
     });
     const data = await res.json();

@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPosterApiBaseUrl } from '@/lib/config';
+import { ownerForwardHeaders } from '@/lib/posterProxy';
 
 export const dynamic = 'force-dynamic';
 
 type Ctx = { params: Promise<{ id: string }> };
 
-export async function GET(_req: NextRequest, { params }: Ctx) {
+export async function GET(req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   const posterUrl = getPosterApiBaseUrl();
   if (!posterUrl) {
@@ -18,7 +19,7 @@ export async function GET(_req: NextRequest, { params }: Ctx) {
   try {
     const res = await fetch(
       `${posterUrl}/api/projects/${encodeURIComponent(id)}`,
-      { cache: 'no-store' }
+      { cache: 'no-store', headers: await ownerForwardHeaders(req) }
     );
     const data = await res.json().catch(() => null);
     if (!res.ok) {
@@ -64,7 +65,10 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
       `${posterUrl}/api/projects/${encodeURIComponent(id)}`,
       {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(await ownerForwardHeaders(req)),
+        },
         body: JSON.stringify(body),
       }
     );
@@ -90,7 +94,7 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
   }
 }
 
-export async function DELETE(_req: NextRequest, { params }: Ctx) {
+export async function DELETE(req: NextRequest, { params }: Ctx) {
   const { id } = await params;
   const posterUrl = getPosterApiBaseUrl();
   if (!posterUrl) {
@@ -103,7 +107,7 @@ export async function DELETE(_req: NextRequest, { params }: Ctx) {
   try {
     const res = await fetch(
       `${posterUrl}/api/projects/${encodeURIComponent(id)}`,
-      { method: 'DELETE' }
+      { method: 'DELETE', headers: await ownerForwardHeaders(req) }
     );
     const data = await res.json().catch(() => null);
     if (!res.ok) {

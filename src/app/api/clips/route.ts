@@ -6,11 +6,19 @@ import {
   getPosterApiBaseUrl,
   normalizeYoutubeUrl,
 } from '@/lib/config';
+import { authForwardHeaders } from '@/lib/posterProxy';
+import {
+  isYoutubeImportDenied,
+  requireYoutubeImportAccess,
+} from '@/lib/youtubeImportGuard';
 import { Clip, Channel } from '@/types';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const access = await requireYoutubeImportAccess(req);
+  if (isYoutubeImportDenied(access)) return access;
+
   const supabase = getServiceSupabase();
   if (!supabase) {
     return NextResponse.json(
@@ -102,6 +110,9 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const access = await requireYoutubeImportAccess(req);
+  if (isYoutubeImportDenied(access)) return access;
+
   const supabase = getServiceSupabase();
   if (!supabase) {
     return NextResponse.json(
@@ -152,7 +163,10 @@ export async function POST(req: NextRequest) {
       try {
         const renderRes = await fetch(
           `${posterUrl}/api/clips/${encodeURIComponent(clip.id)}/render`,
-          { method: 'POST' }
+          {
+            method: 'POST',
+            headers: authForwardHeaders(req),
+          }
         );
         const renderBody = await renderRes.json().catch(() => null);
         if (renderRes.ok) {

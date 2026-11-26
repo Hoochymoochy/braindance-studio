@@ -3,32 +3,21 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   CheckSquare,
-  LayoutTemplate,
   Loader2,
-  Pencil,
-  Plus,
   Square,
-  Trash2,
   Type,
+  X,
 } from 'lucide-react';
 import type { DiscoveryCandidate } from '@/types';
-
-type TemplateRow = {
-  id: string;
-  name: string;
-  project_id?: string | null;
-  active?: boolean;
-  ready?: boolean;
-  intro_bytes?: number;
-  updated_at?: string | null;
-};
-
-function templateEditorHref(t: TemplateRow) {
-  const qs = new URLSearchParams({ mode: 'template', templateId: t.id });
-  if (t.project_id) qs.set('projectId', t.project_id);
-  return `/editor?${qs.toString()}`;
-}
+import { authHeaders } from '@/lib/authHeaders';
+import {
+  parseTimeToSeconds,
+  youtubeEmbedUrl,
+} from '@/lib/config';
+import { Button } from '@/components/ui/Button';
+import { cn } from '@/lib/cn';
 
 export default function DiscoverPage() {
   const [candidates, setCandidates] = useState<DiscoveryCandidate[]>([]);
@@ -39,98 +28,51 @@ export default function DiscoverPage() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [pollingIds, setPollingIds] = useState<string[]>([]);
-  const [templates, setTemplates] = useState<TemplateRow[]>([]);
-  const [templatesLoading, setTemplatesLoading] = useState(true);
-  const [creatingTemplate, setCreatingTemplate] = useState(false);
+  const [hasActiveTemplate, setHasActiveTemplate] = useState(false);
 
   const current = useMemo(
     () => candidates.find((c) => c.id === focusId) || candidates[0] || null,
     [candidates, focusId]
   );
 
+  const embedSrc = useMemo(() => {
+    if (!current?.youtube_url) return null;
+    const startSec = parseTimeToSeconds(current.start_time);
+    const endSec = parseTimeToSeconds(current.end_time);
+    return youtubeEmbedUrl(current.youtube_url, startSec, endSec);
+  }, [current?.youtube_url, current?.start_time, current?.end_time, current?.id]);
+
   const selectedCount = selectedIds.size;
 
-  const loadTemplateStatus = useCallback(async () => {
-    setTemplatesLoading(true);
-    try {
-      const res = await fetch('/api/templates', { cache: 'no-store' });
-      const data = await res.json();
-      if (res.ok && data.success !== false) {
-        setTemplates((data.templates || []) as TemplateRow[]);
-      } else {
-        setTemplates([]);
-      }
-    } catch {
-      setTemplates([]);
-    } finally {
-      setTemplatesLoading(false);
-    }
-  }, []);
-
-  const createTemplate = async () => {
-    setCreatingTemplate(true);
-    setError(null);
+  const loadActiveTemplateFlag = useCallback(async () => {
     try {
       const res = await fetch('/api/templates', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: `Template ${templates.length + 1}` }),
+        cache: 'no-store',
+        headers: await authHeaders(),
       });
       const data = await res.json();
       if (!res.ok || data.success === false) {
-        throw new Error(data.error || data.detail || 'Failed to create template');
+        setHasActiveTemplate(false);
+        return;
       }
-      const row = data.template as TemplateRow;
-      setTemplates((prev) => [row, ...prev]);
-      setMessage(`Created “${row.name}” — open it to build the timeline.`);
-      window.location.href = templateEditorHref(row);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setCreatingTemplate(false);
+      const rows = (data.templates || []) as Array<{
+        active?: boolean;
+        ready?: boolean;
+      }>;
+      setHasActiveTemplate(rows.some((t) => t.active && t.ready));
+    } catch {
+      setHasActiveTemplate(false);
     }
-  };
-
-  const toggleTemplateActive = async (t: TemplateRow) => {
-    try {
-      const res = await fetch(`/api/templates/${encodeURIComponent(t.id)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ active: !t.active }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.success === false) {
-        throw new Error(data.error || data.detail || 'Failed to update template');
-      }
-      const updated = data.template as TemplateRow;
-      setTemplates((prev) => prev.map((row) => (row.id === updated.id ? updated : row)));
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const deleteTemplate = async (t: TemplateRow) => {
-    if (!window.confirm(`Delete template “${t.name}”?`)) return;
-    try {
-      const res = await fetch(`/api/templates/${encodeURIComponent(t.id)}`, {
-        method: 'DELETE',
-      });
-      const data = await res.json();
-      if (!res.ok || data.success === false) {
-        throw new Error(data.error || data.detail || 'Failed to delete template');
-      }
-      setTemplates((prev) => prev.filter((row) => row.id !== t.id));
-      setMessage(`Deleted “${t.name}”.`);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/review/candidates', { cache: 'no-store' });
+      const res = await fetch('/api/review/candidates', {
+        cache: 'no-store',
+        headers: await authHeaders(),
+      });
       const data = await res.json();
       if (!res.ok || data.success === false) {
         throw new Error(data.error || data.detail || 'Failed to load candidates');
@@ -154,8 +96,8 @@ export default function DiscoverPage() {
 
   useEffect(() => {
     void load();
-    void loadTemplateStatus();
-  }, [load, loadTemplateStatus]);
+    void loadActiveTemplateFlag();
+  }, [load, loadActiveTemplateFlag]);
 
   useEffect(() => {
     if (pollingIds.length === 0) return;
@@ -169,6 +111,7 @@ export default function DiscoverPage() {
       for (const id of pollingIds) {
         try {
           const res = await fetch(`/api/review/${encodeURIComponent(id)}`, {
+            headers: await authHeaders(),
             cache: 'no-store',
           });
           const data = await res.json();
@@ -177,7 +120,6 @@ export default function DiscoverPage() {
           if (c.status === 'queued') {
             done += 1;
           } else if (c.status === 'failed' || c.status === 'awaiting_review') {
-            // Process bounced it back to Discover — keep it in the deck.
             restored.push(c);
             failMsgs.push(
               (c.error_message || '').trim() ||
@@ -192,7 +134,7 @@ export default function DiscoverPage() {
       }
       if (cancelled) return;
       if (done) {
-        setMessage(`${done} ready in Clips`);
+        setMessage(`${done} ready in Library`);
       }
       if (restored.length) {
         setCandidates((prev) => {
@@ -205,8 +147,7 @@ export default function DiscoverPage() {
           });
           return next;
         });
-        const unique = Array.from(new Set(failMsgs));
-        setError(unique.join(' · '));
+        setError(Array.from(new Set(failMsgs)).join(' · '));
       }
       setPollingIds(still);
     };
@@ -250,10 +191,26 @@ export default function DiscoverPage() {
     const unique = Array.from(new Set(ids.filter(Boolean)));
     if (unique.length === 0 || acting) return;
 
-    const activeReady = templates.filter((t) => t.active && t.ready);
-    if (activeReady.length === 0) {
-      setError('Select a template first — turn one on in Templates (and Save template).');
-      return;
+    await loadActiveTemplateFlag();
+    if (!hasActiveTemplate) {
+      // Re-check after refresh in case state was stale
+      const res = await fetch('/api/templates', {
+        cache: 'no-store',
+        headers: await authHeaders(),
+      });
+      const data = await res.json().catch(() => null);
+      const rows = (data?.templates || []) as Array<{
+        active?: boolean;
+        ready?: boolean;
+      }>;
+      const ok = rows.some((t) => t.active && t.ready);
+      setHasActiveTemplate(ok);
+      if (!ok) {
+        setError(
+          'Turn on an active template in Templates first, then process moments here.'
+        );
+        return;
+      }
     }
 
     setActing(true);
@@ -266,13 +223,15 @@ export default function DiscoverPage() {
         try {
           const res = await fetch(`/api/review/${encodeURIComponent(id)}/approve`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: await authHeaders({ 'Content-Type': 'application/json' }),
             body: '{}',
           });
           const data = await res.json();
           if (!res.ok || data.success === false) {
             const detail = data.error || data.detail || id;
-            failures.push(typeof detail === 'string' ? detail : JSON.stringify(detail));
+            failures.push(
+              typeof detail === 'string' ? detail : JSON.stringify(detail)
+            );
             continue;
           }
           okIds.push(id);
@@ -299,18 +258,23 @@ export default function DiscoverPage() {
     setError(null);
     setMessage(null);
     try {
-      const res = await fetch(`/api/review/${encodeURIComponent(current.id)}/decline`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason }),
-      });
+      const res = await fetch(
+        `/api/review/${encodeURIComponent(current.id)}/decline`,
+        {
+          method: 'POST',
+          headers: await authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ reason }),
+        }
+      );
       const data = await res.json();
       if (!res.ok || data.success === false) {
         throw new Error(data.error || data.detail || 'Decline failed');
       }
       if (reason === 'caption_bad' && data.candidate) {
         const updated = data.candidate as DiscoveryCandidate;
-        setCandidates((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+        setCandidates((prev) =>
+          prev.map((c) => (c.id === updated.id ? updated : c))
+        );
         setMessage('Caption rewritten — review again.');
       } else {
         setMessage('Rejected.');
@@ -324,111 +288,141 @@ export default function DiscoverPage() {
   };
 
   return (
-    <div className="mx-auto flex flex-1 flex-col max-w-5xl w-full p-4 sm:p-6 space-y-6">
-      <section className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
-            <LayoutTemplate className="h-5 w-5 text-fuchsia-300" />
-            Templates
-          </h2>
-          <button
-            type="button"
-            disabled={creatingTemplate}
-            onClick={() => void createTemplate()}
-            title="Add template"
-            aria-label="Add template"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#252538] text-gray-300 hover:border-fuchsia-500/40 hover:text-fuchsia-200 disabled:opacity-50"
-          >
-            {creatingTemplate ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Plus className="h-4 w-4" />
-            )}
-          </button>
-        </div>
-
-        {templatesLoading ? (
-          <p className="text-xs text-gray-500 flex items-center gap-1.5">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            Loading…
+    <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 py-8 sm:px-6 sm:py-10">
+      <div className="mb-8 flex flex-col gap-4 sm:mb-10 sm:flex-row sm:items-end sm:justify-between">
+        <div className="space-y-1.5">
+          <h1 className="font-[family-name:var(--font-display)] text-2xl font-semibold tracking-tight text-[var(--bd-text)] sm:text-3xl">
+            Discover
+          </h1>
+          <p className="max-w-md text-sm text-[var(--bd-text-muted)]">
+            Review suggested moments, process with your active template, send
+            keepers to Library.
           </p>
-        ) : templates.length === 0 ? (
-          <p className="text-sm text-gray-500">No templates yet. Hit + to add one.</p>
-        ) : (
-          <ul className="space-y-2">
-            {templates.map((t) => (
-              <li
-                key={t.id}
-                className="flex items-center gap-2 rounded-xl border border-[#252538] bg-[#181824] px-3 py-2.5"
-              >
-                <button
-                  type="button"
-                  onClick={() => void toggleTemplateActive(t)}
-                  className="shrink-0 text-fuchsia-300"
-                  title={t.active ? 'Active — click to turn off' : 'Click to activate'}
-                  aria-label={t.active ? 'Deactivate template' : 'Activate template'}
-                >
-                  {t.active ? (
-                    <CheckSquare className="h-4 w-4" />
-                  ) : (
-                    <Square className="h-4 w-4 text-gray-500" />
-                  )}
-                </button>
-                <p
-                  className={`min-w-0 flex-1 truncate text-sm font-semibold ${
-                    t.active ? 'text-white' : 'text-gray-400'
-                  }`}
-                >
-                  {t.name}
-                </p>
-                <Link
-                  href={templateEditorHref(t)}
-                  title="Edit template"
-                  aria-label={`Edit ${t.name}`}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-fuchsia-500/35 bg-fuchsia-600/15 text-fuchsia-100 hover:bg-fuchsia-600/25"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </Link>
-                <button
-                  type="button"
-                  onClick={() => void deleteTemplate(t)}
-                  title="Delete template"
-                  aria-label={`Delete ${t.name}`}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-red-500/30 text-red-200 hover:bg-red-500/10"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+        </div>
+        <Link
+          href="/templates"
+          className="text-xs text-[var(--bd-text-faint)] underline-offset-4 hover:text-[var(--bd-text-muted)] hover:underline"
+        >
+          Manage templates
+        </Link>
+      </div>
 
       {(error || message) && (
         <div
-          className={`rounded-xl border px-3 py-2 text-xs ${
+          className={cn(
+            'mb-6 rounded-sm border px-3 py-2 text-xs',
             error
-              ? 'border-red-500/30 bg-red-500/10 text-red-200'
-              : 'border-violet-500/30 bg-violet-500/10 text-violet-100'
-          }`}
+              ? 'border-[var(--bd-danger)]/30 bg-[var(--bd-danger-dim)] text-[var(--bd-danger)]'
+              : 'border-[var(--bd-accent-border)] bg-[var(--bd-accent)]/10 text-[var(--bd-accent)]'
+          )}
         >
           {error || message}
         </div>
       )}
 
-      <div className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] overflow-hidden">
-        {loading && candidates.length === 0 ? (
-          <div className="flex h-64 items-center justify-center text-gray-400 text-sm gap-2">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            Loading…
-          </div>
-        ) : candidates.length === 0 ? (
-          <div className="flex h-64 items-center justify-center text-sm text-gray-400">
-            No moments to review.
-          </div>
-        ) : (
-          <>
-            <ul className="max-h-72 overflow-y-auto divide-y divide-[#1e1e2d]">
+      {loading && candidates.length === 0 ? (
+        <div className="flex flex-1 items-center justify-center gap-2 py-24 text-sm text-[var(--bd-text-faint)]">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Loading moments…
+        </div>
+      ) : candidates.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center border border-dashed border-[var(--bd-border)] px-6 py-24 text-center">
+          <p className="font-[family-name:var(--font-display)] text-lg font-medium text-[var(--bd-text)]">
+            No moments to review
+          </p>
+        </div>
+      ) : (
+        <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)] lg:min-h-[36rem]">
+          <section className="flex min-h-0 flex-col overflow-hidden rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)]">
+            <div className="relative flex min-h-[22rem] flex-1 items-center justify-center bg-[var(--bd-bg)] p-4 sm:p-6">
+              {embedSrc ? (
+                <div className="relative mx-auto aspect-[9/16] h-[min(68vh,38rem)] max-w-full overflow-hidden rounded-sm border border-[var(--bd-border)] bg-black">
+                  <iframe
+                    key={`${current?.id}-${current?.start_time}-${current?.end_time}`}
+                    src={embedSrc}
+                    title="YouTube moment preview"
+                    className="h-full w-full"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                  />
+                </div>
+              ) : (
+                <p className="text-sm text-[var(--bd-text-faint)]">
+                  No YouTube URL for this moment.
+                </p>
+              )}
+            </div>
+
+            {current && (
+              <div className="space-y-3 border-t border-[var(--bd-border-subtle)] px-4 py-4 sm:px-5">
+                <div className="space-y-1">
+                  <p className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
+                    {current.caption || current.title || 'Untitled moment'}
+                  </p>
+                  <p className="font-mono text-[11px] text-[var(--bd-text-faint)]">
+                    {current.start_time} → {current.end_time}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={acting}
+                    className="gap-1.5"
+                    onClick={() => {
+                      const ids =
+                        selectedCount > 0
+                          ? candidates
+                              .filter((c) => selectedIds.has(c.id))
+                              .map((c) => c.id)
+                          : [current.id];
+                      void processIds(ids);
+                    }}
+                  >
+                    {acting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Check className="h-3.5 w-3.5" />
+                    )}
+                    {selectedCount > 1 ? `Process (${selectedCount})` : 'Process'}
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    disabled={acting}
+                    className="gap-1.5"
+                    onClick={() => void declineFocused('clip_bad')}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Bad
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={acting}
+                    className="gap-1.5"
+                    onClick={() => void declineFocused('caption_bad')}
+                  >
+                    <Type className="h-3.5 w-3.5" />
+                    Rewrite
+                  </Button>
+                </div>
+                {pollingIds.length > 0 && (
+                  <p className="text-[11px] text-[var(--bd-text-faint)]">
+                    Rendering {pollingIds.length}…
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+
+          <aside className="flex min-h-0 flex-col overflow-hidden rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)]">
+            <div className="border-b border-[var(--bd-border-subtle)] px-4 py-3">
+              <p className="text-xs font-medium text-[var(--bd-text-muted)]">
+                Queue · {candidates.length}
+              </p>
+            </div>
+            <ul className="min-h-0 flex-1 overflow-y-auto">
               {candidates.map((c) => {
                 const selected = selectedIds.has(c.id);
                 const focused = current?.id === c.id;
@@ -437,26 +431,34 @@ export default function DiscoverPage() {
                     <button
                       type="button"
                       onClick={() => toggleSelect(c.id)}
-                      className={`w-full text-left px-4 py-3 flex items-center gap-3 transition ${
+                      className={cn(
+                        'flex w-full items-center gap-3 border-b border-[var(--bd-border-subtle)] px-4 py-3 text-left transition',
                         selected
-                          ? 'bg-violet-600/20'
+                          ? 'bg-[var(--bd-accent)]/10'
                           : focused
-                            ? 'bg-[#181824]'
-                            : 'hover:bg-[#181824]/80'
-                      }`}
+                            ? 'bg-[var(--bd-surface-2)]'
+                            : 'hover:bg-[var(--bd-surface-2)]'
+                      )}
                     >
-                      <span className="shrink-0 text-violet-300">
+                      <span
+                        className={cn(
+                          'shrink-0',
+                          selected
+                            ? 'text-[var(--bd-accent)]'
+                            : 'text-[var(--bd-text-faint)]'
+                        )}
+                      >
                         {selected ? (
                           <CheckSquare className="h-4 w-4" />
                         ) : (
-                          <Square className="h-4 w-4 text-gray-500" />
+                          <Square className="h-4 w-4" />
                         )}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block text-sm font-semibold text-white truncate">
+                        <span className="block truncate text-sm font-medium text-[var(--bd-text)]">
                           {c.caption || c.title || 'Untitled moment'}
                         </span>
-                        <span className="block text-[11px] font-mono text-gray-500">
+                        <span className="mt-0.5 block font-mono text-[11px] text-[var(--bd-text-faint)]">
                           {c.start_time} → {c.end_time}
                         </span>
                       </span>
@@ -465,83 +467,9 @@ export default function DiscoverPage() {
                 );
               })}
             </ul>
-
-            {current && (
-              <>
-                <div className="relative aspect-[9/16] max-h-[28rem] bg-black mx-auto w-full max-w-sm border-t border-[#1e1e2d]">
-                  {current.preview_url ? (
-                    <video
-                      key={current.id}
-                      src={current.preview_url}
-                      className="h-full w-full object-contain"
-                      controls
-                      playsInline
-                      autoPlay
-                      muted
-                      loop
-                    />
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-xs text-gray-500">
-                      Preview not ready
-                    </div>
-                  )}
-                </div>
-                <div className="border-t border-[#1e1e2d] p-4 space-y-3">
-                  <p className="text-sm font-semibold text-white">
-                    {current.caption || current.title || 'Untitled moment'}
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={acting}
-                      onClick={() => {
-                        const ids =
-                          selectedCount > 0
-                            ? candidates
-                                .filter((c) => selectedIds.has(c.id))
-                                .map((c) => c.id)
-                            : [current.id];
-                        void processIds(ids);
-                      }}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600/90 px-3 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
-                    >
-                      {acting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Check className="h-3.5 w-3.5" />
-                      )}
-                      {selectedCount > 1 ? `Process (${selectedCount})` : 'Process'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={acting}
-                      onClick={() => void declineFocused('clip_bad')}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      Bad
-                    </button>
-                    <button
-                      type="button"
-                      disabled={acting}
-                      onClick={() => void declineFocused('caption_bad')}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs font-semibold text-amber-100 hover:bg-amber-500/20 disabled:opacity-50"
-                    >
-                      <Type className="h-3.5 w-3.5" />
-                      Rewrite
-                    </button>
-                  </div>
-                  {pollingIds.length > 0 && (
-                    <p className="text-[11px] text-gray-500">
-                      Rendering {pollingIds.length}…
-                    </p>
-                  )}
-                </div>
-              </>
-            )}
-          </>
-        )}
-      </div>
+          </aside>
+        </div>
+      )}
     </div>
   );
 }

@@ -30,6 +30,7 @@ export type EditorProject = {
   name: string;
   description: string;
   source_clip_id?: string | null;
+  owner_id?: string | null;
   created_at?: string;
   updated_at?: string;
   assets: ProjectAssetMeta[];
@@ -41,6 +42,7 @@ export type EditorProjectSummary = {
   name: string;
   description: string;
   source_clip_id?: string | null;
+  owner_id?: string | null;
   created_at?: string;
   updated_at?: string;
   asset_count: number;

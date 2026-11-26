@@ -1,0 +1,58 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getPosterApiBaseUrl } from '@/lib/config';
+import { getRequestUserId } from '@/lib/requestUser';
+import { ownerForwardHeaders } from '@/lib/posterProxy';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET(req: NextRequest) {
+  const posterUrl = getPosterApiBaseUrl();
+  const userId = await getRequestUserId(req);
+
+  if (!posterUrl) {
+    // Local fallback when poster is down — still return gated statuses.
+    return NextResponse.json({
+      success: true,
+      authenticated: Boolean(userId),
+      connections: {
+        tiktok: {
+          status: 'unavailable',
+          connected: false,
+          reason:
+            'TikTok Content Posting API access not yet approved for this app.',
+        },
+        instagram: {
+          status: 'unavailable',
+          connected: false,
+          reason: 'Official Instagram publishing integration coming soon.',
+        },
+        youtube: {
+          status: 'unavailable',
+          connected: false,
+          reason: 'YouTube Data API publishing for creators coming soon.',
+        },
+      },
+      note: userId
+        ? null
+        : 'Sign in to manage per-creator publishing connections.',
+    });
+  }
+
+  try {
+    const res = await fetch(`${posterUrl}/api/creator-connections`, {
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        ...(await ownerForwardHeaders(req)),
+      },
+    });
+    const data = await res.json().catch(() => ({}));
+    return NextResponse.json(
+      { success: res.ok, ...data },
+      { status: res.status }
+    );
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ success: false, error: msg }, { status: 502 });
+  }
+}

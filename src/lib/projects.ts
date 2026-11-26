@@ -11,11 +11,15 @@ import {
   DYNAMIC_CLIP_PLACEHOLDER_URL,
   type MediaAsset,
 } from '@/lib/editor';
+import { authHeaders } from '@/lib/authHeaders';
 
 export { projectAssetUrl };
 
 export async function listProjects(): Promise<EditorProjectSummary[]> {
-  const res = await fetch('/api/projects', { cache: 'no-store' });
+  const res = await fetch('/api/projects', {
+    cache: 'no-store',
+    headers: await authHeaders(),
+  });
   const data = await res.json();
   if (!res.ok || !data.success) {
     throw new Error(data.error || 'Failed to list projects');
@@ -26,6 +30,7 @@ export async function listProjects(): Promise<EditorProjectSummary[]> {
 export async function getProject(id: string): Promise<EditorProject> {
   const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
     cache: 'no-store',
+    headers: await authHeaders(),
   });
   const data = await res.json();
   if (!res.ok || !data.success || !data.project) {
@@ -43,7 +48,7 @@ export async function createProject(body: {
 }): Promise<EditorProject> {
   const res = await fetch('/api/projects', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
   });
   const data = await res.json();
@@ -64,7 +69,7 @@ export async function updateProject(
 ): Promise<EditorProject> {
   const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(patch),
   });
   const data = await res.json();
@@ -77,6 +82,7 @@ export async function updateProject(
 export async function deleteProject(id: string): Promise<void> {
   const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+    headers: await authHeaders(),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.success === false) {
@@ -104,7 +110,7 @@ export async function uploadProjectAsset(
 
   const res = await fetch(
     `/api/projects/${encodeURIComponent(projectId)}/assets`,
-    { method: 'POST', body: form }
+    { method: 'POST', body: form, headers: await authHeaders() }
   );
   const data = await res.json();
   if (!res.ok || !data.success || !data.asset) {

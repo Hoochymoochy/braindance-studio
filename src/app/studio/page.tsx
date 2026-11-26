@@ -1,15 +1,14 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  Sparkles,
   Clock,
   Video,
   Download,
   AlertCircle,
   CheckCircle2,
-  Palette,
   MessageSquare,
   Flame,
   Loader2,
@@ -21,8 +20,13 @@ import {
   extractYoutubeId,
   youtubeEmbedUrl,
 } from '@/lib/config';
+import { authHeaders } from '@/lib/authHeaders';
 import { createProject } from '@/lib/projects';
 import type { StudioCommentMoment } from '@/types';
+import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
+import { Panel } from '@/components/ui/Panel';
+import { cn } from '@/lib/cn';
 
 export default function StudioPage() {
   const router = useRouter();
@@ -67,7 +71,7 @@ export default function StudioPage() {
       try {
         const res = await fetch('/api/check-url', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ url }),
         });
         const data = await res.json();
@@ -103,7 +107,7 @@ export default function StudioPage() {
     try {
       const res = await fetch('/api/studio/comments', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           url: url.trim(),
           mode: 'cluster',
@@ -168,7 +172,7 @@ export default function StudioPage() {
         try {
           const capRes = await fetch('/api/studio/caption', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: await authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               comment_text: commentText,
               video_title: '',
@@ -215,7 +219,7 @@ export default function StudioPage() {
       });
 
       setSuccessMessage('Project folder created — opening Editor…');
-      router.push(`/editor?projectId=${encodeURIComponent(project.id)}`);
+      router.push(`/projects/${encodeURIComponent(project.id)}`);
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to create project');
     } finally {
@@ -320,7 +324,7 @@ export default function StudioPage() {
 
       const res = await fetch('/api/clips', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload),
       });
 
@@ -362,70 +366,75 @@ export default function StudioPage() {
   };
 
   return (
-    <div className="mx-auto flex flex-1 flex-col max-w-5xl w-full p-4 sm:p-6 space-y-6">
-      <div>
-        <h1 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
-          <Sparkles className="h-5 w-5 text-purple-400" />
-          <span>YouTube Clip</span>
+    <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 py-8 sm:px-6 sm:py-10">
+      <div className="mb-8 space-y-1.5 sm:mb-10">
+        <Link
+          href="/projects"
+          className="text-[11px] font-medium text-[var(--bd-text-faint)] transition hover:text-[var(--bd-text-muted)]"
+        >
+          ← Projects
+        </Link>
+        <h1 className="font-[family-name:var(--font-display)] text-2xl font-semibold tracking-tight text-[var(--bd-text)] sm:text-3xl">
+          Import from YouTube
         </h1>
-        <p className="text-xs text-gray-400 mt-1">
-          Cut a moment from a DJ set and download a clean MP4 — add hooks and edit in the Editor.
+        <p className="max-w-lg text-sm text-[var(--bd-text-muted)]">
+          Cut a moment from a DJ set and download a clean MP4 — add hooks and edit in the
+          workspace.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <form onSubmit={handleSubmit} className="lg:col-span-7 space-y-5">
-          <div className="rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-4 sm:p-5 space-y-4">
-            <h3 className="text-xs font-bold text-gray-300 flex items-center gap-1.5 uppercase tracking-wider">
-              <Video className="h-4 w-4 text-red-400" />
-              <span>DJ Set &amp; Moment</span>
-            </h3>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
+        <form onSubmit={handleSubmit} className="space-y-4 lg:col-span-7">
+          <Panel className="space-y-4">
+            <h2 className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
+              Set & moment
+            </h2>
 
-            <div>
-              <label className="block text-xs font-medium text-gray-300 mb-1">YouTube URL</label>
-              <input
+            <div className="space-y-2">
+              <label className="text-xs font-medium text-[var(--bd-text-muted)]">
+                YouTube URL
+              </label>
+              <Input
                 type="text"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="https://www.youtube.com/watch?v=..."
                 required
-                className="w-full rounded-xl border border-[#252538] bg-[#181824] px-3.5 py-2.5 text-xs text-white placeholder-gray-500 focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500 transition"
               />
               {duplicateWarning && (
-                <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-300">
+                <div className="flex items-center gap-1.5 border border-[var(--bd-warning)]/25 bg-[var(--bd-warning)]/10 px-3 py-2 text-[11px] text-[var(--bd-warning)]">
                   <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                   <span>{duplicateWarning}</span>
                 </div>
               )}
             </div>
 
-            <button
+            <Button
               type="button"
-              onClick={handleScanComments}
+              variant="secondary"
+              className="w-full gap-1.5"
+              onClick={() => void handleScanComments()}
               disabled={scanning || !url.trim()}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-purple-500/35 bg-purple-600/15 py-2.5 text-xs font-semibold text-purple-100 hover:bg-purple-600/25 transition disabled:opacity-50"
             >
               {scanning ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Search className="h-3.5 w-3.5" />
               )}
-              <span>
-                {scanning ? 'Scanning comments…' : 'Find clip moments from comments'}
-              </span>
-            </button>
+              {scanning ? 'Scanning comments…' : 'Find moments from comments'}
+            </Button>
 
             {(momentsMessage || moments.length > 0) && (
               <div className="space-y-2">
                 {momentsMessage && (
-                  <p className="text-[11px] text-gray-400 flex items-start gap-1.5">
-                    <MessageSquare className="h-3.5 w-3.5 mt-0.5 shrink-0 text-purple-400" />
+                  <p className="flex items-start gap-1.5 text-[11px] text-[var(--bd-text-faint)]">
+                    <MessageSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--bd-accent)]" />
                     <span>{momentsMessage}</span>
                   </p>
                 )}
 
                 {moments.length > 0 && (
-                  <div className="max-h-56 overflow-y-auto space-y-1.5 pr-0.5">
+                  <div className="max-h-56 space-y-1.5 overflow-y-auto">
                     {moments.map((m) => {
                       const active = selectedRank === m.rank;
                       return (
@@ -433,23 +442,24 @@ export default function StudioPage() {
                           key={m.rank}
                           type="button"
                           onClick={() => handleSelectMoment(m)}
-                          className={`w-full text-left rounded-xl border p-2.5 transition ${
+                          className={cn(
+                            'w-full rounded-sm border p-2.5 text-left transition',
                             active
-                              ? 'border-purple-500/50 bg-purple-600/20'
-                              : 'border-[#252538] bg-[#181824] hover:border-purple-500/30 hover:bg-[#1e1e2d]'
-                          }`}
+                              ? 'border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)]'
+                              : 'border-[var(--bd-border)] bg-[var(--bd-bg)] hover:border-[var(--bd-text-faint)]'
+                          )}
                         >
-                          <div className="flex items-center justify-between gap-2 text-[10px] text-gray-500 mb-1">
-                            <span className="font-mono text-purple-300">
+                          <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-[var(--bd-text-faint)]">
+                            <span className="font-mono text-[var(--bd-accent)]">
                               {m.entry_timestamp} → {m.end_timestamp}
                               {m.duration_sec ? ` · ${m.duration_sec}s` : ''}
                             </span>
-                            <span className="flex items-center gap-0.5 text-amber-400 font-medium">
+                            <span className="flex items-center gap-0.5 font-medium text-[var(--bd-warning)]">
                               <Flame className="h-2.5 w-2.5" />
                               {m.likes_label || m.like_count || m.likes || 0}
                             </span>
                           </div>
-                          <p className="text-[11px] text-gray-200 line-clamp-2 leading-relaxed">
+                          <p className="line-clamp-2 text-[11px] leading-relaxed text-[var(--bd-text-muted)]">
                             &ldquo;{m.text}&rdquo;
                           </p>
                         </button>
@@ -461,53 +471,54 @@ export default function StudioPage() {
             )}
 
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">
-                  Start Time (HH:MM:SS)
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-[var(--bd-text-muted)]">
+                  Start (HH:MM:SS)
                 </label>
-                <input
+                <Input
                   type="text"
                   value={start}
                   onChange={(e) => setStart(e.target.value)}
                   placeholder="00:15:00"
                   required
-                  className="w-full rounded-xl border border-[#252538] bg-[#181824] px-3.5 py-2.5 font-mono text-xs text-white focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500 transition"
+                  className="font-mono"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1">
-                  End Time (HH:MM:SS)
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-[var(--bd-text-muted)]">
+                  End (HH:MM:SS)
                 </label>
-                <input
+                <Input
                   type="text"
                   value={end}
                   onChange={(e) => setEnd(e.target.value)}
                   placeholder="00:15:30"
                   required
-                  className="w-full rounded-xl border border-[#252538] bg-[#181824] px-3.5 py-2.5 font-mono text-xs text-white focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500 transition"
+                  className="font-mono"
                 />
               </div>
             </div>
 
             {duration !== null && (
-              <div className="flex items-center gap-1.5 text-[11px] text-purple-300">
+              <div className="flex items-center gap-1.5 text-[11px] text-[var(--bd-accent)]">
                 <Clock className="h-3.5 w-3.5" />
                 <span>
-                  Clip duration: <strong className="font-mono">{duration}s</strong>
+                  Duration:{' '}
+                  <strong className="font-mono font-medium">{duration}s</strong>
                 </span>
               </div>
             )}
-          </div>
+          </Panel>
 
           {errorMessage && (
-            <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
+            <div className="flex items-center gap-2 rounded-sm border border-[var(--bd-danger)]/30 bg-[var(--bd-danger-dim)] px-3 py-2.5 text-xs text-[var(--bd-danger)]">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>{errorMessage}</span>
             </div>
           )}
 
           {successMessage && (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+            <div className="flex items-center gap-2 rounded-sm border border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)] px-3 py-2.5 text-xs text-[var(--bd-accent)]">
               {renderPhase === 'rendering' ? (
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
               ) : (
@@ -518,65 +529,64 @@ export default function StudioPage() {
           )}
 
           {renderPhase === 'ready' && downloadUrl && (
-            <div className="space-y-2">
-              <button
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Button
                 type="button"
+                variant="primary"
+                className="flex-1 gap-1.5"
                 onClick={() => void handleOpenAsProject()}
                 disabled={openingProject}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-violet-600 to-fuchsia-600 py-3.5 text-sm font-bold text-white shadow-xl shadow-violet-600/30 hover:from-violet-500 hover:to-fuchsia-500 transition disabled:opacity-50"
               >
                 {openingProject ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
                   <FolderPlus className="h-4 w-4" />
                 )}
-                <span>
-                  {openingProject
-                    ? 'Creating project…'
-                    : 'Open as Project Folder'}
-                </span>
-              </button>
+                {openingProject ? 'Creating project…' : 'Open as project'}
+              </Button>
               <a
                 href={downloadUrl}
                 download
-                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-600/15 py-3 text-sm font-bold text-emerald-100 hover:bg-emerald-600/25 transition"
+                className={cn(
+                  'inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-sm border border-[var(--bd-border)]',
+                  'bg-[var(--bd-surface-2)] px-3.5 text-sm font-medium text-[var(--bd-text)]',
+                  'transition hover:border-[var(--bd-text-faint)]'
+                )}
               >
                 <Download className="h-4 w-4" />
-                <span>Download Clip MP4</span>
+                Download MP4
               </a>
             </div>
           )}
 
-          <button
+          <Button
             type="submit"
+            variant="primary"
+            className="w-full gap-1.5"
             disabled={submitting || renderPhase === 'rendering'}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 py-3.5 text-sm font-bold text-white shadow-xl shadow-purple-600/30 hover:from-purple-500 hover:to-indigo-500 transition active:scale-98 disabled:opacity-50"
           >
             {submitting || renderPhase === 'rendering' ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Download className="h-4 w-4" />
             )}
-            <span>
-              {submitting
-                ? 'Starting render…'
-                : renderPhase === 'rendering'
-                  ? 'Rendering…'
-                  : renderPhase === 'ready'
-                    ? 'Render Another Clip'
-                    : 'Create & Download Clip'}
-            </span>
-          </button>
+            {submitting
+              ? 'Starting render…'
+              : renderPhase === 'rendering'
+                ? 'Rendering…'
+                : renderPhase === 'ready'
+                  ? 'Render another clip'
+                  : 'Create & download clip'}
+          </Button>
         </form>
 
-        <div className="lg:col-span-5 space-y-4">
-          <div className="sticky top-20 rounded-2xl border border-[#1e1e2d] bg-[#12121a] p-5 space-y-4">
-            <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
-              <Palette className="h-4 w-4 text-purple-400" />
-              <span>Clip preview</span>
-            </h3>
+        <div className="lg:col-span-5">
+          <Panel className="sticky top-20 space-y-4">
+            <h2 className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
+              Preview
+            </h2>
 
-            <div className="relative mx-auto aspect-[9/16] w-full max-w-[280px] rounded-2xl border border-[#252538] bg-black shadow-2xl overflow-hidden">
+            <div className="relative mx-auto aspect-[9/16] w-full max-w-[280px] overflow-hidden rounded-sm border border-[var(--bd-border)] bg-black">
               {embedSrc ? (
                 <iframe
                   key={`${youtubeId}-${startSec}-${endSec}`}
@@ -587,35 +597,36 @@ export default function StudioPage() {
                   className="absolute inset-0 h-full w-full border-0"
                 />
               ) : (
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gradient-to-b from-gray-900 via-purple-950/40 to-black p-4 text-center">
-                  <Video className="h-8 w-8 text-gray-600" />
-                  <p className="text-[11px] text-gray-500">
-                    Paste a YouTube URL to embed the set here.
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--bd-bg)] p-4 text-center">
+                  <Video className="h-8 w-8 text-[var(--bd-text-faint)] opacity-50" />
+                  <p className="text-[11px] text-[var(--bd-text-faint)]">
+                    Paste a YouTube URL to preview the set.
                   </p>
                 </div>
               )}
 
-              <div className="absolute top-2 left-2 z-10 flex items-center gap-1 rounded-full bg-black/75 backdrop-blur-md px-2 py-1 text-[10px] font-semibold text-white border border-white/10">
-                <Clock className="h-3 w-3 text-purple-400" />
+              <div className="absolute left-2 top-2 z-10 flex items-center gap-1 border border-[var(--bd-border)] bg-[var(--bd-bg)]/90 px-2 py-1 text-[10px] font-medium text-[var(--bd-text)] backdrop-blur-sm">
+                <Clock className="h-3 w-3 text-[var(--bd-accent)]" />
                 <span className="font-mono">
                   {start} → {end}
                 </span>
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#1e1e2d] bg-[#181824] p-3 text-[11px] text-gray-400 space-y-1">
-              <div className="flex justify-between">
-                <span>Window:</span>
-                <span className="text-gray-200 font-mono">
+            <div className="space-y-1 border-t border-[var(--bd-border-subtle)] pt-3 text-[11px] text-[var(--bd-text-faint)]">
+              <div className="flex justify-between gap-3">
+                <span>Window</span>
+                <span className="font-mono text-[var(--bd-text-muted)]">
                   {start} → {end}
                   {duration != null ? ` (${duration}s)` : ''}
                 </span>
               </div>
-              <p className="pt-1 text-[10px] text-gray-500 border-t border-[#252538]">
-                Open as Project saves a description and a folder you can reopen in the Editor later.
+              <p className="pt-1 leading-relaxed">
+                Open as project saves a description and a folder you can reopen in the
+                editor later.
               </p>
             </div>
-          </div>
+          </Panel>
         </div>
       </div>
     </div>

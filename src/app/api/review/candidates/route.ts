@@ -1,6 +1,11 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getPosterApiBaseUrl } from '@/lib/config';
+import { authForwardHeaders } from '@/lib/posterProxy';
 import { getServiceSupabase } from '@/lib/supabase';
+import {
+  isYoutubeImportDenied,
+  requireYoutubeImportAccess,
+} from '@/lib/youtubeImportGuard';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +24,10 @@ function withPreviewCacheBust(
   return url;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const access = await requireYoutubeImportAccess(req);
+  if (isYoutubeImportDenied(access)) return access;
+
   const posterUrl = getPosterApiBaseUrl();
 
   // Try fetching from the live FastAPI backend first
@@ -27,7 +35,10 @@ export async function GET() {
     try {
       const res = await fetch(`${posterUrl}/api/review/candidates`, {
         cache: 'no-store',
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          ...authForwardHeaders(req),
+        },
       });
       if (res.ok) {
         const data = await res.json();
