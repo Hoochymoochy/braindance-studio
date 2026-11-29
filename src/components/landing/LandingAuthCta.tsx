@@ -17,9 +17,19 @@ const secondaryClass = cn(
   'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--bd-accent)]'
 );
 
-export function LandingAuthCta() {
+type Props = {
+  /** Closing CTA: primary button only */
+  primaryOnly?: boolean;
+};
+
+export function LandingAuthCta({ primaryOnly = false }: Props) {
   const auth = useAuth();
   const signedIn = Boolean(auth.user);
+
+  const openHref = signedIn ? '/projects' : '/login?next=%2Fprojects';
+  const createHref = signedIn
+    ? '/projects/new'
+    : '/login?mode=signup&next=%2Fprojects%2Fnew';
 
   if (auth.loading) {
     return (
@@ -31,30 +41,16 @@ export function LandingAuthCta() {
     );
   }
 
-  if (signedIn) {
-    return (
-      <div className="flex flex-wrap items-center gap-3 pt-1">
-        <Link href="/projects" className={primaryClass}>
-          Open Studio
-        </Link>
-        <Link href="/projects/new" className={secondaryClass}>
-          New project
-        </Link>
-      </div>
-    );
-  }
-
   return (
     <div className="flex flex-wrap items-center gap-3 pt-1">
-      <Link href="/login?next=%2Fprojects" className={primaryClass}>
-        Login
+      <Link href={openHref} className={primaryClass}>
+        Open Studio
       </Link>
-      <Link
-        href="/login?mode=signup&next=%2Fprojects"
-        className={secondaryClass}
-      >
-        Create account
-      </Link>
+      {!primaryOnly && (
+        <Link href={createHref} className={secondaryClass}>
+          Create a project
+        </Link>
+      )}
     </div>
   );
 }

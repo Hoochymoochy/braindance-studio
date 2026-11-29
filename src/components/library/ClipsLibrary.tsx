@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, Download, Loader2 } from 'lucide-react';
+import { AlertTriangle, Download, Loader2, Trash2 } from 'lucide-react';
 import type { DiscoveryCandidate } from '@/types';
 import { useAuth } from '@/lib/auth';
 import { authHeaders } from '@/lib/authHeaders';
@@ -77,6 +77,7 @@ export function ClipsLibrary() {
   const [error, setError] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [previewVariant, setPreviewVariant] = useState<string>('intro');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const load = useCallback(async (opts?: { quiet?: boolean }) => {
@@ -201,6 +202,36 @@ export function ClipsLibrary() {
       });
     },
     [ready]
+  );
+
+  const deleteExport = useCallback(
+    async (candidateId: string, title: string) => {
+      const ok = window.confirm(
+        `Are you sure you want to delete “${title}”?\n\nThis removes it from Library and deletes the rendered files.`
+      );
+      if (!ok) return;
+      setDeletingId(candidateId);
+      setError(null);
+      try {
+        const res = await fetch(
+          `/api/review/${encodeURIComponent(candidateId)}/library`,
+          {
+            method: 'DELETE',
+            headers: await authHeaders(),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.success === false) {
+          throw new Error(data.error || data.detail || 'Delete failed');
+        }
+        await load({ quiet: true });
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setDeletingId(null);
+      }
+    },
+    [load]
   );
 
   useEffect(() => {
@@ -373,25 +404,44 @@ export function ClipsLibrary() {
                 </div>
               )}
 
-              {downloadHref ? (
-                <a
-                  href={downloadHref}
-                  className={cn(
-                    'inline-flex w-full sm:w-auto items-center justify-center gap-2',
-                    'h-9 rounded-sm bg-[var(--bd-accent)] px-4 text-sm font-medium text-[var(--bd-bg)]',
-                    'transition hover:brightness-110'
-                  )}
-                >
-                  <Download className="h-4 w-4" />
-                  Download
-                  {activeVariant?.name ? ` · ${activeVariant.name}` : ' Clip'}
-                </a>
-              ) : (
-                <Button variant="secondary" disabled className="w-full sm:w-auto">
-                  <Download className="h-4 w-4" />
-                  Download Clip
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {downloadHref ? (
+                  <a
+                    href={downloadHref}
+                    className={cn(
+                      'inline-flex w-full sm:w-auto items-center justify-center gap-2',
+                      'h-9 rounded-sm bg-[var(--bd-accent)] px-4 text-sm font-medium text-[var(--bd-bg)]',
+                      'transition hover:brightness-110'
+                    )}
+                  >
+                    <Download className="h-4 w-4" />
+                    Download
+                    {activeVariant?.name ? ` · ${activeVariant.name}` : ' Clip'}
+                  </a>
+                ) : (
+                  <Button variant="secondary" disabled className="w-full sm:w-auto">
+                    <Download className="h-4 w-4" />
+                    Download Clip
+                  </Button>
+                )}
+                {previewClip && (
+                  <Button
+                    variant="danger"
+                    className="w-full sm:w-auto"
+                    disabled={deletingId === previewClip.id}
+                    onClick={() =>
+                      void deleteExport(previewClip.id, shortTitle(previewClip))
+                    }
+                  >
+                    {deletingId === previewClip.id ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-4 w-4" />
+                    )}
+                    Delete
+                  </Button>
+                )}
+              </div>
             </div>
           </section>
 
@@ -412,8 +462,11 @@ export function ClipsLibrary() {
                   item.clipId === activeClipId;
                 const canSelect =
                   item.status === 'ready' && Boolean(item.clipId);
+                const canDelete =
+                  item.status === 'ready' || item.status === 'failed';
+                const busy = deletingId === item.id;
                 return (
-                  <li key={item.id}>
+                  <li key={item.id} className="flex items-stretch">
                     <button
                       type="button"
                       disabled={!canSelect}
@@ -421,7 +474,7 @@ export function ClipsLibrary() {
                         if (item.clipId) selectClip(item.clipId);
                       }}
                       className={cn(
-                        'w-full px-3 py-3 text-left transition disabled:cursor-default',
+                        'min-w-0 flex-1 px-3 py-3 text-left transition disabled:cursor-default',
                         selected
                           ? 'bg-[var(--bd-accent-dim)]'
                           : canSelect
@@ -446,6 +499,29 @@ export function ClipsLibrary() {
                           )}
                       </span>
                     </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        title="Delete from library"
+                        disabled={busy}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void deleteExport(item.id, item.title);
+                        }}
+                        className={cn(
+                          'shrink-0 px-3 text-[var(--bd-text-faint)] transition',
+                          'hover:bg-[var(--bd-danger-dim)] hover:text-[var(--bd-danger)]',
+                          'disabled:opacity-50',
+                          selected && 'bg-[var(--bd-accent-dim)]'
+                        )}
+                      >
+                        {busy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
                   </li>
                 );
               })}

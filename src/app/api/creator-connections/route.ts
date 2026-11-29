@@ -14,12 +14,13 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       authenticated: Boolean(userId),
+      tiktok_app_configured: false,
       connections: {
         tiktok: {
           status: 'unavailable',
           connected: false,
           reason:
-            'TikTok Content Posting API access not yet approved for this app.',
+            'Poster API offline. TikTok connect requires CLIP_API_BASE_URL and TikTok app credentials on the server.',
         },
         instagram: {
           status: 'unavailable',

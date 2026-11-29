@@ -662,6 +662,44 @@ export type HookOverlaySettings = {
   textY: number;
 };
 
+/** Word-wrap hook text to ~90% of canvas width (matches FFmpeg burn-in). */
+export function wrapHookLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const normalized = text.replace(/\s+/g, ' ').trim().toUpperCase();
+  if (!normalized) return [];
+  const words = normalized.split(' ');
+  const lines: string[] = [];
+  let cur = '';
+  for (const word of words) {
+    const trial = cur ? `${cur} ${word}` : word;
+    if (ctx.measureText(trial).width <= maxWidth) {
+      cur = trial;
+      continue;
+    }
+    if (cur) lines.push(cur);
+    if (ctx.measureText(word).width <= maxWidth) {
+      cur = word;
+      continue;
+    }
+    let chunk = '';
+    for (const ch of word) {
+      const next = chunk + ch;
+      if (chunk && ctx.measureText(next).width > maxWidth) {
+        lines.push(chunk);
+        chunk = ch;
+      } else {
+        chunk = next;
+      }
+    }
+    cur = chunk;
+  }
+  if (cur) lines.push(cur);
+  return lines.length ? lines : [normalized];
+}
+
 /** Draw the on-video hook onto an export/preview canvas. */
 export function drawHookOverlay(
   ctx: CanvasRenderingContext2D,
@@ -672,18 +710,30 @@ export function drawHookOverlay(
   const text = (settings.text || '').trim();
   if (!text) return;
 
-  const scale = width / 320;
-  const fontSize = Math.max(14, settings.fontSize * scale);
+  // Match backend templates/layout.py design width (~phone frame, not legacy 320).
+  const scale = width / 400;
+  let fontSize = Math.max(14, settings.fontSize * scale);
   const padX = Math.max(8, Math.round(40 - settings.fontSize * 0.7) * scale);
   const fontStack = CANVAS_FONT_STACK[settings.font] || CANVAS_FONT_STACK.impact;
   const y = (clamp(settings.textY, 15, 85) / 100) * height;
+  const maxTextW = width * 0.9;
 
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `800 ${fontSize}px ${fontStack}`;
 
-  const lines = text.toUpperCase().split(/\n+/);
+  let lines: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    ctx.font = `800 ${fontSize}px ${fontStack}`;
+    lines = wrapHookLines(ctx, text, maxTextW);
+    if (lines.length <= 3 && lines.every((l) => ctx.measureText(l).width <= maxTextW)) {
+      break;
+    }
+    const next = Math.max(14, Math.round(fontSize * 0.9));
+    if (next === fontSize) break;
+    fontSize = next;
+  }
+
   const lineHeight = fontSize * 1.15;
   const blockH = lines.length * lineHeight;
   const startY = y - blockH / 2 + lineHeight / 2;

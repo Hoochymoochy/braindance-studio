@@ -17,6 +17,10 @@ import {
   youtubeEmbedUrl,
 } from '@/lib/config';
 import { Button } from '@/components/ui/Button';
+import {
+  YoutubeDownloadAuthPanel,
+  youtubeAuthErrorFromText,
+} from '@/components/discover/YoutubeDownloadAuthPanel';
 import { cn } from '@/lib/cn';
 
 export default function DiscoverPage() {
@@ -29,11 +33,19 @@ export default function DiscoverPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [pollingIds, setPollingIds] = useState<string[]>([]);
   const [hasActiveTemplate, setHasActiveTemplate] = useState(false);
+  const [forceYoutubeAuth, setForceYoutubeAuth] = useState(false);
+  const [editingCaption, setEditingCaption] = useState(false);
+  const [captionDraft, setCaptionDraft] = useState('');
 
   const current = useMemo(
     () => candidates.find((c) => c.id === focusId) || candidates[0] || null,
     [candidates, focusId]
   );
+
+  useEffect(() => {
+    setEditingCaption(false);
+    setCaptionDraft(current?.caption || current?.title || '');
+  }, [current?.id]);
 
   const embedSrc = useMemo(() => {
     if (!current?.youtube_url) return null;
@@ -88,7 +100,9 @@ export default function DiscoverPage() {
         return list[0]?.id ?? null;
       });
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      if (youtubeAuthErrorFromText(msg)) setForceYoutubeAuth(true);
     } finally {
       setLoading(false);
     }
@@ -147,7 +161,9 @@ export default function DiscoverPage() {
           });
           return next;
         });
-        setError(Array.from(new Set(failMsgs)).join(' · '));
+        const failText = Array.from(new Set(failMsgs)).join(' · ');
+        setError(failText);
+        if (youtubeAuthErrorFromText(failText)) setForceYoutubeAuth(true);
       }
       setPollingIds(still);
     };
@@ -245,14 +261,16 @@ export default function DiscoverPage() {
         setMessage(`Queued ${okIds.length}`);
       }
       if (failures.length) {
-        setError(failures.join(' · '));
+        const failText = failures.join(' · ');
+        setError(failText);
+        if (youtubeAuthErrorFromText(failText)) setForceYoutubeAuth(true);
       }
     } finally {
       setActing(false);
     }
   };
 
-  const declineFocused = async (reason: 'clip_bad' | 'caption_bad') => {
+  const declineFocused = async (reason: 'clip_bad') => {
     if (!current || acting) return;
     setActing(true);
     setError(null);
@@ -270,16 +288,91 @@ export default function DiscoverPage() {
       if (!res.ok || data.success === false) {
         throw new Error(data.error || data.detail || 'Decline failed');
       }
-      if (reason === 'caption_bad' && data.candidate) {
-        const updated = data.candidate as DiscoveryCandidate;
-        setCandidates((prev) =>
-          prev.map((c) => (c.id === updated.id ? updated : c))
-        );
-        setMessage('Caption rewritten — review again.');
-      } else {
-        setMessage('Rejected.');
-        removeFromDeck([current.id]);
+      setMessage('Rejected.');
+      removeFromDeck([current.id]);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const openCaptionEditor = () => {
+    if (!current) return;
+    setCaptionDraft(current.caption || current.title || '');
+    setEditingCaption(true);
+    setError(null);
+    setMessage(null);
+  };
+
+  const applyCandidateUpdate = (updated: DiscoveryCandidate) => {
+    setCandidates((prev) =>
+      prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c))
+    );
+    setCaptionDraft(updated.caption || updated.title || '');
+  };
+
+  const saveCaptionDraft = async () => {
+    if (!current || acting) return;
+    const next = captionDraft.trim();
+    if (!next) {
+      setError('Caption cannot be empty.');
+      return;
+    }
+    setActing(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await fetch(
+        `/api/review/${encodeURIComponent(current.id)}/caption`,
+        {
+          method: 'POST',
+          headers: await authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ caption: next }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || data.detail || 'Failed to save caption');
       }
+      if (data.candidate) {
+        applyCandidateUpdate(data.candidate as DiscoveryCandidate);
+      } else {
+        setCandidates((prev) =>
+          prev.map((c) => (c.id === current.id ? { ...c, caption: next } : c))
+        );
+      }
+      setEditingCaption(false);
+      setMessage('Caption saved.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const aiRewriteCaption = async () => {
+    if (!current || acting) return;
+    setActing(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await fetch(
+        `/api/review/${encodeURIComponent(current.id)}/caption`,
+        {
+          method: 'POST',
+          headers: await authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ rewrite: true }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || data.detail || 'AI rewrite failed');
+      }
+      if (data.candidate) {
+        applyCandidateUpdate(data.candidate as DiscoveryCandidate);
+      }
+      setMessage('AI rewrote the caption — edit further or save.');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -307,6 +400,15 @@ export default function DiscoverPage() {
         </Link>
       </div>
 
+      <YoutubeDownloadAuthPanel
+        forceOpen={forceYoutubeAuth || youtubeAuthErrorFromText(error)}
+        onAuthOk={() => {
+          setForceYoutubeAuth(false);
+          if (youtubeAuthErrorFromText(error)) setError(null);
+          void load();
+        }}
+      />
+
       {(error || message) && (
         <div
           className={cn(
@@ -329,6 +431,10 @@ export default function DiscoverPage() {
         <div className="flex flex-1 flex-col items-center justify-center border border-dashed border-[var(--bd-border)] px-6 py-24 text-center">
           <p className="font-[family-name:var(--font-display)] text-lg font-medium text-[var(--bd-text)]">
             No moments to review
+          </p>
+          <p className="mt-2 max-w-sm text-sm text-[var(--bd-text-muted)]">
+            If YouTube asked you to sign in, fix download cookies in the panel
+            above, then wait for the next discovery cycle.
           </p>
         </div>
       ) : (
@@ -355,58 +461,117 @@ export default function DiscoverPage() {
 
             {current && (
               <div className="space-y-3 border-t border-[var(--bd-border-subtle)] px-4 py-4 sm:px-5">
-                <div className="space-y-1">
-                  <p className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
-                    {current.caption || current.title || 'Untitled moment'}
-                  </p>
-                  <p className="font-mono text-[11px] text-[var(--bd-text-faint)]">
-                    {current.start_time} → {current.end_time}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={acting}
-                    className="gap-1.5"
-                    onClick={() => {
-                      const ids =
-                        selectedCount > 0
-                          ? candidates
-                              .filter((c) => selectedIds.has(c.id))
-                              .map((c) => c.id)
-                          : [current.id];
-                      void processIds(ids);
-                    }}
-                  >
-                    {acting ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Check className="h-3.5 w-3.5" />
-                    )}
-                    {selectedCount > 1 ? `Process (${selectedCount})` : 'Process'}
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    disabled={acting}
-                    className="gap-1.5"
-                    onClick={() => void declineFocused('clip_bad')}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    Bad
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={acting}
-                    className="gap-1.5"
-                    onClick={() => void declineFocused('caption_bad')}
-                  >
-                    <Type className="h-3.5 w-3.5" />
-                    Rewrite
-                  </Button>
-                </div>
+                {editingCaption ? (
+                  <div className="space-y-2">
+                    <label className="block text-[11px] font-medium text-[var(--bd-text-muted)]">
+                      Caption
+                    </label>
+                    <textarea
+                      value={captionDraft}
+                      onChange={(e) => setCaptionDraft(e.target.value)}
+                      rows={3}
+                      disabled={acting}
+                      className="w-full rounded-sm border border-[var(--bd-border)] bg-[var(--bd-bg)] px-3 py-2 text-sm text-[var(--bd-text)] outline-none focus:border-[var(--bd-accent-border)]"
+                      placeholder="Write the hook / caption…"
+                    />
+                    <p className="font-mono text-[11px] text-[var(--bd-text-faint)]">
+                      {current.start_time} → {current.end_time}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={acting}
+                        onClick={() => void saveCaptionDraft()}
+                      >
+                        {acting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : null}
+                        Save
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={acting}
+                        className="gap-1.5"
+                        onClick={() => void aiRewriteCaption()}
+                      >
+                        <Type className="h-3.5 w-3.5" />
+                        AI rewrite
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={acting}
+                        onClick={() => {
+                          setEditingCaption(false);
+                          setCaptionDraft(
+                            current.caption || current.title || ''
+                          );
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-1">
+                      <p className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
+                        {current.caption || current.title || 'Untitled moment'}
+                      </p>
+                      <p className="font-mono text-[11px] text-[var(--bd-text-faint)]">
+                        {current.start_time} → {current.end_time}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={acting}
+                        className="gap-1.5"
+                        onClick={() => {
+                          const ids =
+                            selectedCount > 0
+                              ? candidates
+                                  .filter((c) => selectedIds.has(c.id))
+                                  .map((c) => c.id)
+                              : [current.id];
+                          void processIds(ids);
+                        }}
+                      >
+                        {acting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Check className="h-3.5 w-3.5" />
+                        )}
+                        {selectedCount > 1
+                          ? `Process (${selectedCount})`
+                          : 'Process'}
+                      </Button>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        disabled={acting}
+                        className="gap-1.5"
+                        onClick={() => void declineFocused('clip_bad')}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        Bad
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={acting}
+                        className="gap-1.5"
+                        onClick={openCaptionEditor}
+                      >
+                        <Type className="h-3.5 w-3.5" />
+                        Rewrite
+                      </Button>
+                    </div>
+                  </>
+                )}
                 {pollingIds.length > 0 && (
                   <p className="text-[11px] text-[var(--bd-text-faint)]">
                     Rendering {pollingIds.length}…

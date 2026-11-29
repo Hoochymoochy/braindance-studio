@@ -156,32 +156,21 @@ function StudioShellInner() {
           )}
         </div>
 
-        {(landing || login) && !auth.loading && (
-          signedIn ? (
-            <Link
-              href="/projects"
-              className={cn(
-                'inline-flex h-8 items-center rounded-sm px-3 text-xs font-medium',
-                'bg-[var(--bd-accent)] text-[var(--bd-bg)] transition hover:brightness-110',
-                'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--bd-accent)]'
-              )}
-            >
-              Open Studio
-            </Link>
-          ) : (
-            !login && (
-              <Link
-                href="/login?next=%2Fprojects"
-                className={cn(
-                  'inline-flex h-8 items-center rounded-sm px-3 text-xs font-medium',
-                  'bg-[var(--bd-accent)] text-[var(--bd-bg)] transition hover:brightness-110',
-                  'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--bd-accent)]'
-                )}
-              >
-                Login
-              </Link>
-            )
-          )
+        {!auth.loading && (landing || (login && signedIn)) && (
+          <Link
+            href={
+              signedIn || login
+                ? '/projects'
+                : '/login?next=%2Fprojects'
+            }
+            className={cn(
+              'inline-flex h-8 items-center rounded-sm px-3 text-xs font-medium',
+              'bg-[var(--bd-accent)] text-[var(--bd-bg)] transition hover:brightness-110',
+              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--bd-accent)]'
+            )}
+          >
+            Open Studio
+          </Link>
         )}
       </div>
     </header>

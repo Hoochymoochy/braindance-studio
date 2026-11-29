@@ -188,6 +188,15 @@ body {
   }
 }
 
+@keyframes landing-playhead-line {
+  from {
+    left: 18%;
+  }
+  to {
+    left: 72%;
+  }
+}
+
 .landing-rise {
   animation: landing-rise 0.7s ease-out both;
 }
@@ -209,10 +218,15 @@ body {
   animation: landing-scan 5.5s ease-in-out infinite alternate;
 }
 
+.landing-playhead-line {
+  animation: landing-playhead-line 5s ease-in-out infinite alternate;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .landing-rise,
   .landing-float,
   .landing-playhead,
+  .landing-playhead-line,
   .landing-wave,
   .landing-scan {
     animation: none;

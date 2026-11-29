@@ -19,7 +19,7 @@ const body = IBM_Plex_Sans({
 export const metadata: Metadata = {
   title: 'Braindance Studio',
   description:
-    'Creative workspace for DJs and music creators — turn performances into short-form content.',
+    'Make your sets travel further. Turn long-form DJ sets and performances into short-form content worth sharing.',
 };
 
 export default function RootLayout({

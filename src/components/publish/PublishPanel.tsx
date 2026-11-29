@@ -12,6 +12,7 @@ type ConnectionRow = {
   status?: string;
   connected?: boolean;
   reason?: string;
+  display_name?: string | null;
 };
 
 type Props = {
@@ -160,8 +161,10 @@ export function PublishPanel({
         <div className="space-y-2 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-bg)] p-3">
           <p className="text-xs font-medium text-[var(--bd-text)]">TikTok</p>
           <p className="text-[11px] leading-relaxed text-[var(--bd-text-faint)]">
-            {tiktok?.reason ||
-              'Content Posting API is gated on TikTok developer approval. Browser automation is not used in Studio.'}
+            {publishReady
+              ? `Connected${tiktok?.display_name ? ` as ${tiktok.display_name}` : ''}. Publish uses the official Content Posting API.`
+              : tiktok?.reason ||
+                'Connect TikTok in Settings after Content Posting API + Login Kit are configured. Browser automation is not used in Studio.'}
           </p>
           {authNote && (
             <p className="text-[11px] text-[var(--bd-text-faint)]">{authNote}</p>
@@ -191,8 +194,8 @@ export function PublishPanel({
             disabled={!publishReady}
             title={
               publishReady
-                ? 'Publish to TikTok'
-                : 'Unavailable until TikTok Content Posting API is approved and connected'
+                ? 'Publish to TikTok (upload endpoint next)'
+                : 'Connect TikTok in Settings first'
             }
           >
             Publish to TikTok

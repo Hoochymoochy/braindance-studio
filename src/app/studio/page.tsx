@@ -22,6 +22,11 @@ import {
 } from '@/lib/config';
 import { authHeaders } from '@/lib/authHeaders';
 import { createProject } from '@/lib/projects';
+import {
+  STUDIO_AUTO_TAGS,
+  appendStudioAutoTags,
+  studioAutoTagsForStorage,
+} from '@/lib/studioAutoTags';
 import type { StudioCommentMoment } from '@/types';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -190,11 +195,16 @@ export default function StudioPage() {
         }
       }
 
+      description = appendStudioAutoTags(description);
+
       if (description) {
         await fetch(`/api/clips/${encodeURIComponent(renderClipId)}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ caption: description }),
+          body: JSON.stringify({
+            caption: description,
+            tags: studioAutoTagsForStorage(),
+          }),
         }).catch(() => undefined);
       }
 
@@ -319,7 +329,7 @@ export default function StudioPage() {
         end: end.trim(),
         title: '',
         caption: '',
-        tags: [],
+        tags: studioAutoTagsForStorage(),
       };
 
       const res = await fetch('/api/clips', {
@@ -621,9 +631,15 @@ export default function StudioPage() {
                   {duration != null ? ` (${duration}s)` : ''}
                 </span>
               </div>
+              <div className="flex justify-between gap-3 pt-1">
+                <span>Auto tags</span>
+                <span className="text-right text-[var(--bd-text-muted)]">
+                  {STUDIO_AUTO_TAGS.join(' ')}
+                </span>
+              </div>
               <p className="pt-1 leading-relaxed">
                 Open as project saves a description and a folder you can reopen in the
-                editor later.
+                editor later. Auto tags are appended to the caption.
               </p>
             </div>
           </Panel>
