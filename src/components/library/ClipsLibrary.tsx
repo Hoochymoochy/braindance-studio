@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, Download, Loader2, Trash2 } from 'lucide-react';
+import { AlertTriangle, Download, Loader2, Trash2, Upload } from 'lucide-react';
 import type { DiscoveryCandidate } from '@/types';
 import { useAuth } from '@/lib/auth';
 import { authHeaders } from '@/lib/authHeaders';
@@ -78,7 +78,29 @@ export function ClipsLibrary() {
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [previewVariant, setPreviewVariant] = useState<string>('intro');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [tiktokConnected, setTiktokConnected] = useState(false);
+  const [tiktokName, setTiktokName] = useState<string | null>(null);
+  const [publishing, setPublishing] = useState(false);
+  const [publishNote, setPublishNote] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+
+  const loadConnections = useCallback(async () => {
+    try {
+      const res = await fetch('/api/creator-connections', {
+        cache: 'no-store',
+        headers: await authHeaders(),
+      });
+      const data = await res.json();
+      const tiktok = (data.connections || {}).tiktok || {};
+      setTiktokConnected(Boolean(tiktok.connected));
+      setTiktokName(
+        typeof tiktok.display_name === 'string' ? tiktok.display_name : null
+      );
+    } catch {
+      setTiktokConnected(false);
+      setTiktokName(null);
+    }
+  }, []);
 
   const load = useCallback(async (opts?: { quiet?: boolean }) => {
     if (!showInternal) {
@@ -117,16 +139,21 @@ export function ClipsLibrary() {
         if (prev && nextReady.some((c) => c.clip_id === prev)) return prev;
         return nextReady[0]?.clip_id ?? null;
       });
+      void loadConnections();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (!opts?.quiet) setLoading(false);
     }
-  }, [showInternal]);
+  }, [showInternal, loadConnections]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    void loadConnections();
+  }, [loadConnections, auth.user?.id]);
 
   useEffect(() => {
     const hasWork = processing.length > 0;
@@ -203,6 +230,60 @@ export function ClipsLibrary() {
     },
     [ready]
   );
+
+  const publishToTikTok = useCallback(async () => {
+    if (!activeClipId || !previewClip) return;
+    if (!tiktokConnected) {
+      setPublishNote('Connect TikTok in Settings first.');
+      return;
+    }
+    const caption =
+      (previewClip.caption || previewClip.title || '').trim() || 'Braindance clip';
+    const ok = window.confirm(
+      `Post this clip to TikTok${tiktokName ? ` (@${tiktokName})` : ''}?\n\n` +
+        `Caption: ${caption.slice(0, 120)}${caption.length > 120 ? '…' : ''}\n\n` +
+        `Sandbox / unaudited apps usually post as private until TikTok audits Content Posting.`
+    );
+    if (!ok) return;
+
+    setPublishing(true);
+    setPublishNote(null);
+    setError(null);
+    try {
+      const res = await fetch('/api/tiktok/publish', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(await authHeaders()),
+        },
+        body: JSON.stringify({
+          clip_id: activeClipId,
+          variant: activeVariant?.key || 'intro',
+          caption,
+          privacy: 'private',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || data.detail || 'TikTok publish failed');
+      }
+      const privacy = data.privacy_level || 'SELF_ONLY';
+      setPublishNote(
+        data.note ||
+          `Posted to TikTok (${privacy}). publish_id: ${data.publish_id || 'ok'}`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPublishing(false);
+    }
+  }, [
+    activeClipId,
+    activeVariant?.key,
+    previewClip,
+    tiktokConnected,
+    tiktokName,
+  ]);
 
   const deleteExport = useCallback(
     async (candidateId: string, title: string) => {
@@ -424,6 +505,38 @@ export function ClipsLibrary() {
                     Download Clip
                   </Button>
                 )}
+                {previewClip && activeClipId && (
+                  tiktokConnected ? (
+                    <Button
+                      variant="secondary"
+                      className="w-full sm:w-auto gap-2"
+                      disabled={publishing || !downloadHref}
+                      title={`Post to TikTok${tiktokName ? ` (${tiktokName})` : ''}`}
+                      onClick={() => void publishToTikTok()}
+                    >
+                      {publishing ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Upload className="h-4 w-4" />
+                      )}
+                      {publishing ? 'Posting…' : 'Post to TikTok'}
+                    </Button>
+                  ) : (
+                    <Link
+                      href="/settings"
+                      className={cn(
+                        'inline-flex w-full sm:w-auto items-center justify-center gap-2',
+                        'h-9 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)]',
+                        'px-4 text-sm font-medium text-[var(--bd-text)]',
+                        'transition hover:border-[var(--bd-accent)] hover:text-[var(--bd-accent)]'
+                      )}
+                      title="Connect TikTok in Settings first"
+                    >
+                      <Upload className="h-4 w-4" />
+                      Connect TikTok
+                    </Link>
+                  )
+                )}
                 {previewClip && (
                   <Button
                     variant="danger"
@@ -442,6 +555,20 @@ export function ClipsLibrary() {
                   </Button>
                 )}
               </div>
+              {!tiktokConnected && previewClip && (
+                <p className="text-[11px] text-[var(--bd-text-faint)]">
+                  TikTok not connected.{' '}
+                  <Link
+                    href="/settings"
+                    className="text-[var(--bd-accent)] underline-offset-4 hover:underline"
+                  >
+                    Open Settings
+                  </Link>
+                </p>
+              )}
+              {publishNote && (
+                <p className="text-[11px] text-[var(--bd-accent)]">{publishNote}</p>
+              )}
             </div>
           </section>
 
