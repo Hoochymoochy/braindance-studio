@@ -134,14 +134,17 @@ export function ClipsLibrary() {
       setReady(nextReady);
       setProcessing(nextProcessing);
       setFailed(nextFailed);
-      setError(null);
+      // Quiet polls should not wipe a publish / action error the user is reading.
+      if (!opts?.quiet) setError(null);
       setPreviewId((prev) => {
         if (prev && nextReady.some((c) => c.clip_id === prev)) return prev;
         return nextReady[0]?.clip_id ?? null;
       });
       void loadConnections();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!opts?.quiet) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       if (!opts?.quiet) setLoading(false);
     }
