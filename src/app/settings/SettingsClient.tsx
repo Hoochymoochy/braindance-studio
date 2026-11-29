@@ -23,7 +23,8 @@ export function SettingsClient() {
     {}
   );
   const [tiktokAppConfigured, setTiktokAppConfigured] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [youtubeAppConfigured, setYoutubeAppConfigured] = useState(false);
+  const [busy, setBusy] = useState<'tiktok' | 'youtube' | null>(null);
   const [flash, setFlash] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
     null
   );
@@ -37,9 +38,11 @@ export function SettingsClient() {
       const data = await res.json();
       setConnections((data.connections || {}) as Record<string, ConnectionRow>);
       setTiktokAppConfigured(Boolean(data.tiktok_app_configured));
+      setYoutubeAppConfigured(Boolean(data.youtube_app_configured));
     } catch {
       setConnections({});
       setTiktokAppConfigured(false);
+      setYoutubeAppConfigured(false);
     }
   }, []);
 
@@ -48,25 +51,41 @@ export function SettingsClient() {
   }, [auth.user?.id, refreshConnections]);
 
   useEffect(() => {
-    const status = searchParams.get('tiktok');
-    if (!status) return;
-    if (status === 'connected') {
+    const tiktokStatus = searchParams.get('tiktok');
+    const youtubeStatus = searchParams.get('youtube');
+    if (!tiktokStatus && !youtubeStatus) return;
+
+    if (tiktokStatus === 'connected') {
       setFlash({
         kind: 'ok',
-        text: 'TikTok connected. You can publish from Studio once Content Posting is approved.',
+        text: 'TikTok connected. You can publish from Library (private until Content Posting is audited).',
       });
       void refreshConnections();
-    } else if (status === 'error') {
+    } else if (tiktokStatus === 'error') {
       setFlash({
         kind: 'err',
         text: searchParams.get('message') || 'TikTok connection failed.',
       });
     }
+
+    if (youtubeStatus === 'connected') {
+      setFlash({
+        kind: 'ok',
+        text: 'YouTube connected. You can post Shorts from Library.',
+      });
+      void refreshConnections();
+    } else if (youtubeStatus === 'error') {
+      setFlash({
+        kind: 'err',
+        text: searchParams.get('message') || 'YouTube connection failed.',
+      });
+    }
+
     router.replace('/settings', { scroll: false });
   }, [searchParams, router, refreshConnections]);
 
   async function connectTikTok() {
-    setBusy(true);
+    setBusy('tiktok');
     setFlash(null);
     try {
       const res = await fetch('/api/tiktok/connect', {
@@ -88,12 +107,12 @@ export function SettingsClient() {
         text: err instanceof Error ? err.message : 'TikTok connect failed.',
       });
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
   async function disconnectTikTok() {
-    setBusy(true);
+    setBusy('tiktok');
     setFlash(null);
     try {
       const res = await fetch('/api/tiktok/disconnect', {
@@ -116,14 +135,74 @@ export function SettingsClient() {
         text: err instanceof Error ? err.message : 'Disconnect failed.',
       });
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  }
+
+  async function connectYouTube() {
+    setBusy('youtube');
+    setFlash(null);
+    try {
+      const res = await fetch('/api/youtube/connect', {
+        method: 'POST',
+        headers: await authHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.authorize_url) {
+        setFlash({
+          kind: 'err',
+          text: data.error || data.detail || 'Could not start YouTube connect.',
+        });
+        return;
+      }
+      window.location.href = data.authorize_url as string;
+    } catch (err: unknown) {
+      setFlash({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'YouTube connect failed.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function disconnectYouTube() {
+    setBusy('youtube');
+    setFlash(null);
+    try {
+      const res = await fetch('/api/youtube/disconnect', {
+        method: 'POST',
+        headers: await authHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFlash({
+          kind: 'err',
+          text: data.error || data.detail || 'Could not disconnect YouTube.',
+        });
+        return;
+      }
+      setConnections((data.connections || {}) as Record<string, ConnectionRow>);
+      setFlash({ kind: 'ok', text: 'YouTube disconnected.' });
+    } catch (err: unknown) {
+      setFlash({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Disconnect failed.',
+      });
+    } finally {
+      setBusy(null);
     }
   }
 
   const tiktok = connections.tiktok;
+  const youtube = connections.youtube;
+  const instagram = connections.instagram;
   const tiktokConnected = Boolean(tiktok?.connected);
+  const youtubeConnected = Boolean(youtube?.connected);
   const canConnectTikTok =
     Boolean(auth.user) && tiktokAppConfigured && !tiktokConnected;
+  const canConnectYouTube =
+    Boolean(auth.user) && youtubeAppConfigured && !youtubeConnected;
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col px-4 py-8 sm:px-6 sm:py-10">
@@ -218,7 +297,7 @@ export function SettingsClient() {
                   <Button
                     variant="secondary"
                     size="sm"
-                    disabled={busy}
+                    disabled={busy === 'tiktok'}
                     onClick={() => void disconnectTikTok()}
                   >
                     Disconnect
@@ -227,7 +306,7 @@ export function SettingsClient() {
                   <Button
                     variant="primary"
                     size="sm"
-                    disabled={busy || !canConnectTikTok}
+                    disabled={busy !== null || !canConnectTikTok}
                     title={
                       !auth.user
                         ? 'Sign in first'
@@ -237,37 +316,78 @@ export function SettingsClient() {
                     }
                     onClick={() => void connectTikTok()}
                   >
-                    {busy ? 'Connecting…' : 'Connect TikTok'}
+                    {busy === 'tiktok' ? 'Connecting…' : 'Connect TikTok'}
                   </Button>
                 )}
               </div>
             </li>
-            {(
-              [
-                ['instagram', 'Instagram'],
-                ['youtube', 'YouTube'],
-              ] as const
-            ).map(([key, label]) => {
-              const row = connections[key];
-              return (
-                <li
-                  key={key}
-                  className="border-b border-[var(--bd-border-subtle)] py-3 last:border-0"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-[var(--bd-text)]">{label}</span>
-                    <span className="text-[11px] uppercase tracking-wider text-[var(--bd-text-faint)]">
-                      {row?.connected ? 'Connected' : 'Unavailable'}
-                    </span>
-                  </div>
-                  {row?.reason && (
-                    <p className="mt-1 text-[11px] leading-relaxed text-[var(--bd-text-faint)]">
-                      {row.reason}
+
+            <li className="border-b border-[var(--bd-border-subtle)] py-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <span className="text-[var(--bd-text)]">YouTube</span>
+                  {youtubeConnected && youtube?.display_name && (
+                    <p className="mt-0.5 text-[11px] text-[var(--bd-text-muted)]">
+                      {youtube.display_name}
                     </p>
                   )}
-                </li>
-              );
-            })}
+                </div>
+                <span className="text-[11px] uppercase tracking-wider text-[var(--bd-text-faint)]">
+                  {youtubeConnected
+                    ? 'Connected'
+                    : youtubeAppConfigured
+                      ? 'Ready'
+                      : 'Unavailable'}
+                </span>
+              </div>
+              {youtube?.reason && !youtubeConnected && (
+                <p className="mt-1 text-[11px] leading-relaxed text-[var(--bd-text-faint)]">
+                  {youtube.reason}
+                </p>
+              )}
+              <div className="mt-3 flex flex-wrap gap-2">
+                {youtubeConnected ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy === 'youtube'}
+                    onClick={() => void disconnectYouTube()}
+                  >
+                    Disconnect
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={busy !== null || !canConnectYouTube}
+                    title={
+                      !auth.user
+                        ? 'Sign in first'
+                        : !youtubeAppConfigured
+                          ? 'Configure YouTube OAuth credentials on the server first'
+                          : 'Connect YouTube'
+                    }
+                    onClick={() => void connectYouTube()}
+                  >
+                    {busy === 'youtube' ? 'Connecting…' : 'Connect YouTube'}
+                  </Button>
+                )}
+              </div>
+            </li>
+
+            <li className="border-b border-[var(--bd-border-subtle)] py-3 last:border-0">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[var(--bd-text)]">Instagram</span>
+                <span className="text-[11px] uppercase tracking-wider text-[var(--bd-text-faint)]">
+                  {instagram?.connected ? 'Connected' : 'Unavailable'}
+                </span>
+              </div>
+              {instagram?.reason && (
+                <p className="mt-1 text-[11px] leading-relaxed text-[var(--bd-text-faint)]">
+                  {instagram.reason}
+                </p>
+              )}
+            </li>
           </ul>
         </Panel>
       </div>

@@ -15,6 +15,7 @@ export async function GET(req: NextRequest) {
       success: true,
       authenticated: Boolean(userId),
       tiktok_app_configured: false,
+      youtube_app_configured: false,
       connections: {
         tiktok: {
           status: 'unavailable',
@@ -30,7 +31,8 @@ export async function GET(req: NextRequest) {
         youtube: {
           status: 'unavailable',
           connected: false,
-          reason: 'YouTube Data API publishing for creators coming soon.',
+          reason:
+            'Poster API offline. YouTube connect requires CLIP_API_BASE_URL and Google OAuth credentials on the server.',
         },
       },
       note: userId

@@ -80,7 +80,11 @@ export function ClipsLibrary() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [tiktokConnected, setTiktokConnected] = useState(false);
   const [tiktokName, setTiktokName] = useState<string | null>(null);
-  const [publishing, setPublishing] = useState(false);
+  const [youtubeConnected, setYoutubeConnected] = useState(false);
+  const [youtubeName, setYoutubeName] = useState<string | null>(null);
+  const [publishing, setPublishing] = useState<'tiktok' | 'youtube' | null>(
+    null
+  );
   const [publishNote, setPublishNote] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -92,13 +96,20 @@ export function ClipsLibrary() {
       });
       const data = await res.json();
       const tiktok = (data.connections || {}).tiktok || {};
+      const youtube = (data.connections || {}).youtube || {};
       setTiktokConnected(Boolean(tiktok.connected));
       setTiktokName(
         typeof tiktok.display_name === 'string' ? tiktok.display_name : null
       );
+      setYoutubeConnected(Boolean(youtube.connected));
+      setYoutubeName(
+        typeof youtube.display_name === 'string' ? youtube.display_name : null
+      );
     } catch {
       setTiktokConnected(false);
       setTiktokName(null);
+      setYoutubeConnected(false);
+      setYoutubeName(null);
     }
   }, []);
 
@@ -249,7 +260,7 @@ export function ClipsLibrary() {
     );
     if (!ok) return;
 
-    setPublishing(true);
+    setPublishing('tiktok');
     setPublishNote(null);
     setError(null);
     try {
@@ -278,7 +289,7 @@ export function ClipsLibrary() {
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setPublishing(false);
+      setPublishing(null);
     }
   }, [
     activeClipId,
@@ -286,6 +297,59 @@ export function ClipsLibrary() {
     previewClip,
     tiktokConnected,
     tiktokName,
+  ]);
+
+  const publishToYouTube = useCallback(async () => {
+    if (!activeClipId || !previewClip) return;
+    if (!youtubeConnected) {
+      setPublishNote('Connect YouTube in Settings first.');
+      return;
+    }
+    const caption =
+      (previewClip.caption || previewClip.title || '').trim() || 'Braindance clip';
+    const ok = window.confirm(
+      `Post this clip to YouTube Shorts${youtubeName ? ` (${youtubeName})` : ''}?\n\n` +
+        `Title: ${caption.slice(0, 100)}${caption.length > 100 ? '…' : ''}`
+    );
+    if (!ok) return;
+
+    setPublishing('youtube');
+    setPublishNote(null);
+    setError(null);
+    try {
+      const res = await fetch('/api/youtube/publish', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(await authHeaders()),
+        },
+        body: JSON.stringify({
+          clip_id: activeClipId,
+          variant: activeVariant?.key || 'intro',
+          caption,
+          privacy: 'public',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || data.detail || 'YouTube publish failed');
+      }
+      setPublishNote(
+        data.url
+          ? `Posted to YouTube: ${data.url}`
+          : `Posted to YouTube (${data.privacy_status || 'ok'}).`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPublishing(null);
+    }
+  }, [
+    activeClipId,
+    activeVariant?.key,
+    previewClip,
+    youtubeConnected,
+    youtubeName,
   ]);
 
   const deleteExport = useCallback(
@@ -509,36 +573,70 @@ export function ClipsLibrary() {
                   </Button>
                 )}
                 {previewClip && activeClipId && (
-                  tiktokConnected ? (
-                    <Button
-                      variant="secondary"
-                      className="w-full sm:w-auto gap-2"
-                      disabled={publishing || !downloadHref}
-                      title={`Post to TikTok${tiktokName ? ` (${tiktokName})` : ''}`}
-                      onClick={() => void publishToTikTok()}
-                    >
-                      {publishing ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
+                  <>
+                    {tiktokConnected ? (
+                      <Button
+                        variant="secondary"
+                        className="w-full sm:w-auto gap-2"
+                        disabled={publishing !== null || !downloadHref}
+                        title={`Post to TikTok${tiktokName ? ` (${tiktokName})` : ''}`}
+                        onClick={() => void publishToTikTok()}
+                      >
+                        {publishing === 'tiktok' ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Upload className="h-4 w-4" />
+                        )}
+                        {publishing === 'tiktok' ? 'Posting…' : 'Post to TikTok'}
+                      </Button>
+                    ) : (
+                      <Link
+                        href="/settings"
+                        className={cn(
+                          'inline-flex w-full sm:w-auto items-center justify-center gap-2',
+                          'h-9 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)]',
+                          'px-4 text-sm font-medium text-[var(--bd-text)]',
+                          'transition hover:border-[var(--bd-accent)] hover:text-[var(--bd-accent)]'
+                        )}
+                        title="Connect TikTok in Settings first"
+                      >
                         <Upload className="h-4 w-4" />
-                      )}
-                      {publishing ? 'Posting…' : 'Post to TikTok'}
-                    </Button>
-                  ) : (
-                    <Link
-                      href="/settings"
-                      className={cn(
-                        'inline-flex w-full sm:w-auto items-center justify-center gap-2',
-                        'h-9 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)]',
-                        'px-4 text-sm font-medium text-[var(--bd-text)]',
-                        'transition hover:border-[var(--bd-accent)] hover:text-[var(--bd-accent)]'
-                      )}
-                      title="Connect TikTok in Settings first"
-                    >
-                      <Upload className="h-4 w-4" />
-                      Connect TikTok
-                    </Link>
-                  )
+                        Connect TikTok
+                      </Link>
+                    )}
+                    {youtubeConnected ? (
+                      <Button
+                        variant="secondary"
+                        className="w-full sm:w-auto gap-2"
+                        disabled={publishing !== null || !downloadHref}
+                        title={`Post to YouTube${youtubeName ? ` (${youtubeName})` : ''}`}
+                        onClick={() => void publishToYouTube()}
+                      >
+                        {publishing === 'youtube' ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Upload className="h-4 w-4" />
+                        )}
+                        {publishing === 'youtube'
+                          ? 'Posting…'
+                          : 'Post to YouTube'}
+                      </Button>
+                    ) : (
+                      <Link
+                        href="/settings"
+                        className={cn(
+                          'inline-flex w-full sm:w-auto items-center justify-center gap-2',
+                          'h-9 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)]',
+                          'px-4 text-sm font-medium text-[var(--bd-text)]',
+                          'transition hover:border-[var(--bd-accent)] hover:text-[var(--bd-accent)]'
+                        )}
+                        title="Connect YouTube in Settings first"
+                      >
+                        <Upload className="h-4 w-4" />
+                        Connect YouTube
+                      </Link>
+                    )}
+                  </>
                 )}
                 {previewClip && (
                   <Button
@@ -558,9 +656,15 @@ export function ClipsLibrary() {
                   </Button>
                 )}
               </div>
-              {!tiktokConnected && previewClip && (
+              {previewClip && (!tiktokConnected || !youtubeConnected) && (
                 <p className="text-[11px] text-[var(--bd-text-faint)]">
-                  TikTok not connected.{' '}
+                  {[
+                    !tiktokConnected ? 'TikTok' : null,
+                    !youtubeConnected ? 'YouTube' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' / ')}{' '}
+                  not connected.{' '}
                   <Link
                     href="/settings"
                     className="text-[var(--bd-accent)] underline-offset-4 hover:underline"
