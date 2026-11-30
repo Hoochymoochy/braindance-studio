@@ -315,28 +315,50 @@ export default function DiscoverPage() {
     }
   };
 
-  const declineFocused = async (reason: 'clip_bad') => {
-    if (!current || acting) return;
+  const declineIds = async (ids: string[], reason: 'clip_bad' = 'clip_bad') => {
+    const unique = Array.from(new Set(ids.filter(Boolean)));
+    if (unique.length === 0 || acting) return;
+
     setActing(true);
     setError(null);
     setMessage(null);
+    const okIds: string[] = [];
+    const failures: string[] = [];
     try {
-      const res = await fetch(
-        `/api/review/${encodeURIComponent(current.id)}/decline`,
-        {
-          method: 'POST',
-          headers: await authHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ reason }),
+      for (const id of unique) {
+        try {
+          const res = await fetch(
+            `/api/review/${encodeURIComponent(id)}/decline`,
+            {
+              method: 'POST',
+              headers: await authHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ reason }),
+            }
+          );
+          const data = await res.json();
+          if (!res.ok || data.success === false) {
+            const detail = data.error || data.detail || id;
+            failures.push(
+              typeof detail === 'string' ? detail : JSON.stringify(detail)
+            );
+            continue;
+          }
+          okIds.push(id);
+        } catch (err: unknown) {
+          failures.push(err instanceof Error ? err.message : String(err));
         }
-      );
-      const data = await res.json();
-      if (!res.ok || data.success === false) {
-        throw new Error(data.error || data.detail || 'Decline failed');
       }
-      setMessage('Rejected.');
-      removeFromDeck([current.id]);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (okIds.length) {
+        removeFromDeck(okIds);
+        setMessage(
+          okIds.length === 1
+            ? 'Rejected.'
+            : `Rejected ${okIds.length} moments.`
+        );
+      }
+      if (failures.length) {
+        setError(failures.join(' · '));
+      }
     } finally {
       setActing(false);
     }
@@ -630,10 +652,20 @@ export default function DiscoverPage() {
                         size="sm"
                         disabled={acting}
                         className="gap-1.5"
-                        onClick={() => void declineFocused('clip_bad')}
+                        onClick={() => {
+                          const ids =
+                            selectedCount > 0
+                              ? candidates
+                                  .filter((c) => selectedIds.has(c.id))
+                                  .map((c) => c.id)
+                              : [current.id];
+                          void declineIds(ids);
+                        }}
                       >
                         <X className="h-3.5 w-3.5" />
-                        Bad
+                        {selectedCount > 1
+                          ? `Reject (${selectedCount})`
+                          : 'Bad'}
                       </Button>
                       <Button
                         variant="secondary"
