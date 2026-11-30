@@ -6,6 +6,7 @@ import {
   Check,
   CheckSquare,
   Loader2,
+  RefreshCw,
   Square,
   Type,
   X,
@@ -29,6 +30,7 @@ export default function DiscoverPage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [pollingIds, setPollingIds] = useState<string[]>([]);
@@ -112,6 +114,49 @@ export default function DiscoverPage() {
     void load();
     void loadActiveTemplateFlag();
   }, [load, loadActiveTemplateFlag]);
+
+  const refreshDiscover = useCallback(async () => {
+    if (refreshing || acting) return;
+    setRefreshing(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await fetch('/api/discover/refresh', {
+        method: 'POST',
+        headers: await authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ max_runs: 2 }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || data.detail || 'Refresh failed');
+      }
+      const queue = (data.queue || {}) as {
+        inserted?: number;
+        recent?: number;
+        cancelled_pending?: number;
+      };
+      const expired = (data.expired_reviews || {}) as {
+        expired?: number;
+        previews_deleted?: number;
+      };
+      const inserted = Number(queue.inserted || 0);
+      const expiredN = Number(expired.expired || 0);
+      const parts: string[] = [];
+      if (inserted > 0) parts.push(`queued ${inserted} new set${inserted === 1 ? '' : 's'}`);
+      else parts.push('no new sets');
+      if (expiredN > 0) parts.push(`cleared ${expiredN} old moment${expiredN === 1 ? '' : 's'}`);
+      const processed = Array.isArray(data.processed) ? data.processed.length : 0;
+      if (processed > 0) parts.push(`processed ${processed} run${processed === 1 ? '' : 's'}`);
+      setMessage(`Refresh done — ${parts.join(' · ')}.`);
+      await load();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      if (youtubeAuthErrorFromText(msg)) setForceYoutubeAuth(true);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [acting, load, refreshing]);
 
   useEffect(() => {
     if (pollingIds.length === 0) return;
@@ -389,15 +434,32 @@ export default function DiscoverPage() {
           </h1>
           <p className="max-w-md text-sm text-[var(--bd-text-muted)]">
             Review suggested moments, process with your active template, send
-            keepers to Library.
+            keepers to Library. Moments older than 3 days are cleared automatically.
           </p>
         </div>
-        <Link
-          href="/templates"
-          className="text-xs text-[var(--bd-text-faint)] underline-offset-4 hover:text-[var(--bd-text-muted)] hover:underline"
-        >
-          Manage templates
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            variant="secondary"
+            size="sm"
+            className="gap-2"
+            disabled={refreshing || acting || loading}
+            onClick={() => void refreshDiscover()}
+            title="Search Braindance for new sets and process discovery runs"
+          >
+            {refreshing ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+            {refreshing ? 'Refreshing…' : 'Find new moments'}
+          </Button>
+          <Link
+            href="/templates"
+            className="text-xs text-[var(--bd-text-faint)] underline-offset-4 hover:text-[var(--bd-text-muted)] hover:underline"
+          >
+            Manage templates
+          </Link>
+        </div>
       </div>
 
       <YoutubeDownloadAuthPanel
@@ -434,8 +496,22 @@ export default function DiscoverPage() {
           </p>
           <p className="mt-2 max-w-sm text-sm text-[var(--bd-text-muted)]">
             If YouTube asked you to sign in, fix download cookies in the panel
-            above, then wait for the next discovery cycle.
+            above. Otherwise hit Find new moments to search for fresh sets.
           </p>
+          <Button
+            variant="primary"
+            size="sm"
+            className="mt-4 gap-2"
+            disabled={refreshing || acting}
+            onClick={() => void refreshDiscover()}
+          >
+            {refreshing ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+            {refreshing ? 'Refreshing…' : 'Find new moments'}
+          </Button>
         </div>
       ) : (
         <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)] lg:min-h-[36rem]">
