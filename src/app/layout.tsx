@@ -20,6 +20,10 @@ export const metadata: Metadata = {
   title: 'Braindance Studio',
   description:
     'Make your sets travel further. Turn long-form DJ sets and performances into short-form content worth sharing.',
+  icons: {
+    icon: '/logo.svg',
+    apple: '/logo.svg',
+  },
 };
 
 export default function RootLayout({

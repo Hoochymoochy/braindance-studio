@@ -18,16 +18,25 @@ export function LandingPage() {
         />
       </div>
 
-      <section className="relative mx-auto grid w-full max-w-[1400px] flex-1 grid-cols-1 items-center gap-10 px-4 py-10 sm:px-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:gap-10 xl:overflow-hidden xl:py-0 xl:min-h-[calc(100vh-3.5rem)]">
-        <div className="landing-rise relative z-10 max-w-2xl space-y-7 xl:space-y-8">
-          <p className="font-[family-name:var(--font-display)] text-[clamp(3.25rem,10vw,6.5rem)] font-bold leading-[0.88] tracking-[-0.04em] text-[var(--bd-text)]">
-            Braindance
-            <span className="mt-1.5 block text-[clamp(1rem,2.4vw,1.35rem)] font-semibold tracking-[0.22em] text-[var(--bd-text-faint)] uppercase">
-              Studio
-            </span>
-          </p>
+      <section className="relative mx-auto grid w-full max-w-[1400px] flex-1 grid-cols-1 items-center gap-10 px-4 py-10 sm:px-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] xl:gap-14 xl:overflow-visible xl:py-0 xl:min-h-[calc(100vh-3.5rem)]">
+        <div className="landing-rise relative z-10 min-w-0 max-w-xl space-y-7 xl:space-y-8">
+          <div className="space-y-4">
+            <img
+              src="/logo.svg"
+              alt="Braindance Studio"
+              width={88}
+              height={68}
+              className="h-[clamp(2.75rem,6vw,4.25rem)] w-auto"
+            />
+            <p className="font-[family-name:var(--font-display)] text-[clamp(2.75rem,7vw,5.25rem)] font-bold leading-[0.9] tracking-[-0.04em] text-[var(--bd-text)]">
+              Braindance
+              <span className="mt-1.5 block text-[clamp(1rem,2.4vw,1.35rem)] font-semibold tracking-[0.22em] text-[var(--bd-text-faint)] uppercase">
+                Studio
+              </span>
+            </p>
+          </div>
 
-          <h1 className="font-[family-name:var(--font-display)] text-[clamp(2.4rem,6.5vw,4.25rem)] font-bold leading-[0.95] tracking-[-0.035em] text-[var(--bd-text)]">
+          <h1 className="font-[family-name:var(--font-display)] text-[clamp(2.1rem,5.5vw,3.75rem)] font-bold leading-[0.95] tracking-[-0.035em] text-[var(--bd-text)]">
             <span className="block">Edit once.</span>
             <span className="block">Post everywhere.</span>
             <span className="block text-[var(--bd-accent)]">Fast.</span>

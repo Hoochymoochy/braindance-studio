@@ -107,8 +107,15 @@ function StudioShellInner() {
           <div className="flex min-w-0 items-center gap-4 sm:gap-6">
             <Link
               href="/"
-              className="group flex min-w-0 items-baseline gap-2 no-underline"
+              className="group flex min-w-0 items-center gap-2 no-underline"
             >
+              <img
+                src="/logo.svg"
+                alt=""
+                width={28}
+                height={22}
+                className="h-7 w-auto shrink-0"
+              />
               <span className="font-[family-name:var(--font-display)] text-base font-semibold tracking-tight text-[var(--bd-text)] sm:text-lg">
                 Braindance
               </span>
