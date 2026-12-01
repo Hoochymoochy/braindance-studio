@@ -1101,7 +1101,13 @@ export default function EditorPage() {
 
     void refreshProjectList();
 
-    if (items.length === 0) return;
+    // Solo editor: blank timeline at /editor with no project bound yet.
+    if (items.length === 0) {
+      if (window.location.pathname.startsWith('/editor')) {
+        projectHydratedRef.current = true;
+      }
+      return;
+    }
 
     void ingestPending(items, true).then(() => {
       if (window.location.search || window.location.pathname.startsWith('/editor')) {

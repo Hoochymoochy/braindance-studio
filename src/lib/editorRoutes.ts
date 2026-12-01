@@ -25,7 +25,8 @@ export function buildWorkspacePath(opts: {
     return `/editor?${qs.toString()}`;
   }
 
-  return '/projects';
+  // Blank solo editor (no project folder yet).
+  return '/editor';
 }
 
 /** Resolve project id from `/projects/:id` or legacy `?projectId=`. */

@@ -196,7 +196,6 @@ export function SettingsClient() {
 
   const tiktok = connections.tiktok;
   const youtube = connections.youtube;
-  const instagram = connections.instagram;
   const tiktokConnected = Boolean(tiktok?.connected);
   const youtubeConnected = Boolean(youtube?.connected);
   const canConnectTikTok =
@@ -211,7 +210,7 @@ export function SettingsClient() {
           Settings
         </h1>
         <p className="text-sm text-[var(--bd-text-muted)]">
-          Account, publishing connections, and workspace preferences.
+          Publishing connections and workspace preferences.
         </p>
       </div>
 
@@ -232,12 +231,6 @@ export function SettingsClient() {
           <h2 className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
             Account
           </h2>
-          <p className="mt-2 text-sm text-[var(--bd-text-muted)]">
-            Studio auth uses Supabase and can share identity later with
-            braindance.live. Projects and templates stamp your user id when signed
-            in.
-          </p>
-
           <div className="mt-4 space-y-3">
             <p className="text-sm text-[var(--bd-text)]">
               Signed in as{' '}
@@ -266,7 +259,7 @@ export function SettingsClient() {
           </h2>
           <p className="mt-2 text-sm text-[var(--bd-text-muted)]">
             Official platform APIs only. Export remains available from the editor
-            and publish panel. Browser automation is not used in the public product.
+            and publish panel.
           </p>
           <ul className="mt-4 space-y-2 text-sm">
             <li className="border-b border-[var(--bd-border-subtle)] py-3">
@@ -322,7 +315,7 @@ export function SettingsClient() {
               </div>
             </li>
 
-            <li className="border-b border-[var(--bd-border-subtle)] py-3">
+            <li className="border-b border-[var(--bd-border-subtle)] py-3 last:border-0">
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <span className="text-[var(--bd-text)]">YouTube</span>
@@ -373,20 +366,6 @@ export function SettingsClient() {
                   </Button>
                 )}
               </div>
-            </li>
-
-            <li className="border-b border-[var(--bd-border-subtle)] py-3 last:border-0">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[var(--bd-text)]">Instagram</span>
-                <span className="text-[11px] uppercase tracking-wider text-[var(--bd-text-faint)]">
-                  {instagram?.connected ? 'Connected' : 'Unavailable'}
-                </span>
-              </div>
-              {instagram?.reason && (
-                <p className="mt-1 text-[11px] leading-relaxed text-[var(--bd-text-faint)]">
-                  {instagram.reason}
-                </p>
-              )}
             </li>
           </ul>
         </Panel>

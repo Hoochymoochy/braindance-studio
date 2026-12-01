@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Loader2, Plus, Video } from 'lucide-react';
+import { Clapperboard, Loader2, Plus, Video } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { canUseYoutubeImport } from '@/lib/internalAccess';
 import { listProjects } from '@/lib/projects';
@@ -59,6 +59,12 @@ export function ProjectsGallery() {
               </Button>
             </Link>
           )}
+          <Link href="/editor">
+            <Button variant="ghost" size="sm" className="gap-1.5">
+              <Clapperboard className="h-3.5 w-3.5" />
+              Solo editor
+            </Button>
+          </Link>
           <Link href="/projects/new">
             <Button variant="primary" size="sm" className="gap-1.5">
               <Plus className="h-3.5 w-3.5" />

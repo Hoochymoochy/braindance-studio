@@ -3,7 +3,7 @@
 import { useCallback, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Loader2, Upload, Video } from 'lucide-react';
+import { Clapperboard, Loader2, Upload, Video } from 'lucide-react';
 import { useAuth } from '@/lib/auth';
 import { canUseYoutubeImport } from '@/lib/internalAccess';
 import { createProject, uploadProjectAsset } from '@/lib/projects';
@@ -166,7 +166,18 @@ export default function NewProjectPage() {
           </Panel>
         )}
 
-        <div className="flex justify-end pt-2">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+          <Link href="/editor">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              className="gap-1.5"
+            >
+              <Clapperboard className="h-3.5 w-3.5" />
+              Solo editor
+            </Button>
+          </Link>
           <Button
             variant="secondary"
             size="sm"

@@ -23,11 +23,6 @@ export async function GET(req: NextRequest) {
           reason:
             'Poster API offline. TikTok connect requires CLIP_API_BASE_URL and TikTok app credentials on the server.',
         },
-        instagram: {
-          status: 'unavailable',
-          connected: false,
-          reason: 'Official Instagram publishing integration coming soon.',
-        },
         youtube: {
           status: 'unavailable',
           connected: false,

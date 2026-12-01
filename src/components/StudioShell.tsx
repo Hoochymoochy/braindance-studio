@@ -21,6 +21,11 @@ const BASE_NAV: NavItem[] = [
       !templateMode && (p === '/projects' || p.startsWith('/projects/')),
   },
   {
+    href: '/editor',
+    label: 'Editor',
+    match: (p, templateMode) => !templateMode && p === '/editor',
+  },
+  {
     href: '/templates',
     label: 'Templates',
     match: (p, templateMode) =>
@@ -77,18 +82,36 @@ function StudioShellInner() {
     (searchParams.get('mode') || '').toLowerCase() === 'template';
   const nav = showDiscover
     ? [
-        ...BASE_NAV.slice(0, 3),
+        ...BASE_NAV.slice(0, 4),
         DISCOVER_NAV,
-        ...BASE_NAV.slice(3),
+        ...BASE_NAV.slice(4),
       ]
     : [...BASE_NAV];
+
+  if (landing) {
+    if (auth.loading) return null;
+    return (
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-40 flex justify-end px-4 py-4 sm:px-6">
+        <Link
+          href={signedIn ? '/projects' : '/login?next=%2Fprojects'}
+          className={cn(
+            'pointer-events-auto inline-flex h-8 items-center rounded-sm px-3 text-xs font-medium',
+            'bg-[var(--bd-accent)] text-[var(--bd-bg)] transition hover:brightness-110',
+            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--bd-accent)]'
+          )}
+        >
+          Open Studio
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <header
       className={cn(
         'sticky top-0 z-40 border-b border-[var(--bd-border-subtle)] bg-[var(--bd-bg)]/90 backdrop-blur-md',
         immersive && 'bg-[var(--bd-bg)]/95',
-        (landing || login) && 'border-transparent bg-transparent'
+        login && 'border-transparent bg-transparent'
       )}
     >
       <div
@@ -156,13 +179,9 @@ function StudioShellInner() {
           )}
         </div>
 
-        {!auth.loading && (landing || (login && signedIn)) && (
+        {!auth.loading && login && signedIn && (
           <Link
-            href={
-              signedIn || login
-                ? '/projects'
-                : '/login?next=%2Fprojects'
-            }
+            href="/projects"
             className={cn(
               'inline-flex h-8 items-center rounded-sm px-3 text-xs font-medium',
               'bg-[var(--bd-accent)] text-[var(--bd-bg)] transition hover:brightness-110',
@@ -179,7 +198,7 @@ function StudioShellInner() {
 
 export function StudioShell() {
   return (
-    <Suspense fallback={<header className="h-11 border-b border-[var(--bd-border-subtle)] bg-[var(--bd-bg)]" />}>
+    <Suspense fallback={null}>
       <StudioShellInner />
     </Suspense>
   );
