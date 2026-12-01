@@ -2483,7 +2483,11 @@ export default function EditorPage() {
     aiCaptionOn,
   ]);
 
-  const exportSequence = async (opts?: { saveAsIntroTemplate?: boolean }) => {
+  const exportSequence = async (opts?: {
+    saveAsIntroTemplate?: boolean;
+    /** When true, return the recorded blob instead of downloading it. */
+    returnBlob?: boolean;
+  }): Promise<Blob | void> => {
     if (clips.length === 0) {
       setError('Add clips to the timeline before exporting.');
       return;
@@ -2707,6 +2711,14 @@ export default function EditorPage() {
       });
 
       const blob = await done;
+      if (opts?.returnBlob) {
+        if (ext !== 'mp4') {
+          setError(
+            'This browser exported WebM. Prefer Chrome/Edge for MP4 before posting to TikTok.'
+          );
+        }
+        return blob;
+      }
       if (saveAsIntro) {
         const form = new FormData();
         const filename = ext === 'mp4' ? 'intro.mp4' : `intro.${ext}`;
@@ -2755,6 +2767,7 @@ export default function EditorPage() {
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Export failed');
+      if (opts?.returnBlob) throw err;
     } finally {
       await audioCtx?.close().catch(() => undefined);
       setExporting(false);
@@ -4302,12 +4315,66 @@ export default function EditorPage() {
         onClose={() => setShowPublishPanel(false)}
         caption={projectDescription}
         onCaptionChange={setProjectDescription}
-        onExport={() => {
-          setShowPublishPanel(false);
-          void exportSequence();
+        publishing={exporting}
+        canPublish={clips.length > 0}
+        onPublishTikTok={async ({ caption, privacy }) => {
+          const blob = await exportSequence({ returnBlob: true });
+          if (!(blob instanceof Blob) || blob.size < 1) {
+            throw new Error('Could not render a video to post.');
+          }
+          const form = new FormData();
+          const type = blob.type || 'video/mp4';
+          const ext = type.includes('webm') ? 'webm' : 'mp4';
+          form.append('file', blob, `braindance-${Date.now()}.${ext}`);
+          form.append(
+            'caption',
+            caption.trim() || projectName || 'Braindance clip'
+          );
+          form.append('privacy', privacy);
+
+          const poster = (
+            process.env.NEXT_PUBLIC_CLIP_API_BASE_URL || ''
+          ).replace(/\/+$/, '');
+          // Direct to poster so large renders skip Vercel's body limit.
+          // Poster resolves the creator from the Authorization Bearer JWT.
+          const url = poster
+            ? `${poster}/api/creator-connections/tiktok/publish-upload`
+            : '/api/tiktok/publish-upload';
+          const res = await fetch(url, {
+            method: 'POST',
+            body: form,
+            headers: await authHeaders(),
+          });
+          const text = await res.text().catch(() => '');
+          let data: {
+            success?: boolean;
+            error?: string;
+            detail?: string;
+            note?: string;
+            publish_id?: string;
+            privacy_level?: string;
+          } = {};
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch {
+            throw new Error(
+              res.status === 413 || /^Request Entity/i.test(text)
+                ? 'Rendered video is too large to publish through the web app.'
+                : text.slice(0, 200) || 'TikTok publish failed'
+            );
+          }
+          if (!res.ok || data.success === false) {
+            throw new Error(
+              data.error || data.detail || 'TikTok publish failed'
+            );
+          }
+          setProjectStatus(
+            data.note ||
+              `Posted to TikTok (${data.privacy_level || privacy}).${
+                data.publish_id ? ` id: ${data.publish_id}` : ''
+              }`
+          );
         }}
-        exporting={exporting}
-        canExport={clips.length > 0}
       />
     </div>
   );

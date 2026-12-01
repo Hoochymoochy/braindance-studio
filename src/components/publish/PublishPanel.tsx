@@ -2,9 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Download, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { Input } from '@/components/ui/Input';
 import { authHeaders } from '@/lib/authHeaders';
 import { cn } from '@/lib/cn';
 
@@ -20,15 +19,18 @@ type Props = {
   onClose: () => void;
   caption: string;
   onCaptionChange: (value: string) => void;
-  onExport: () => void;
-  exporting?: boolean;
-  canExport?: boolean;
+  onPublishTikTok: (opts: {
+    caption: string;
+    privacy: 'public' | 'friends' | 'private';
+  }) => Promise<void> | void;
+  publishing?: boolean;
+  canPublish?: boolean;
 };
 
 const PRIVACY = [
-  { id: 'public', label: 'Public' },
-  { id: 'friends', label: 'Friends' },
   { id: 'private', label: 'Private' },
+  { id: 'friends', label: 'Friends' },
+  { id: 'public', label: 'Public' },
 ] as const;
 
 export function PublishPanel({
@@ -36,27 +38,32 @@ export function PublishPanel({
   onClose,
   caption,
   onCaptionChange,
-  onExport,
-  exporting,
-  canExport = true,
+  onPublishTikTok,
+  publishing,
+  canPublish = true,
 }: Props) {
-  const [privacy, setPrivacy] = useState<(typeof PRIVACY)[number]['id']>('public');
-  const [allowComments, setAllowComments] = useState(true);
-  const [allowDuet, setAllowDuet] = useState(true);
-  const [connections, setConnections] = useState<Record<string, ConnectionRow>>({});
-  const [authNote, setAuthNote] = useState<string | null>(null);
+  const [privacy, setPrivacy] =
+    useState<(typeof PRIVACY)[number]['id']>('private');
+  const [connections, setConnections] = useState<Record<string, ConnectionRow>>(
+    {}
+  );
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    setError(null);
+    setStatusNote(null);
     void (async () => {
       try {
         const res = await fetch('/api/creator-connections', {
           cache: 'no-store',
           headers: await authHeaders(),
         });
-        const data = await res.json();
-        setConnections((data.connections || {}) as Record<string, ConnectionRow>);
-        setAuthNote(data.note || null);
+        const data = await res.json().catch(() => ({}));
+        setConnections(
+          (data.connections || {}) as Record<string, ConnectionRow>
+        );
       } catch {
         setConnections({});
       }
@@ -67,6 +74,19 @@ export function PublishPanel({
 
   const tiktok = connections.tiktok;
   const publishReady = Boolean(tiktok?.connected);
+
+  async function handlePublish() {
+    if (!publishReady || publishing || !canPublish) return;
+    setError(null);
+    setStatusNote('Rendering and posting to TikTok…');
+    try {
+      await onPublishTikTok({ caption, privacy });
+      setStatusNote('Posted to TikTok.');
+    } catch (err: unknown) {
+      setStatusNote(null);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
@@ -83,15 +103,9 @@ export function PublishPanel({
         )}
       >
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold text-[var(--bd-text)]">
-              Publish
-            </h2>
-            <p className="mt-1 text-xs text-[var(--bd-text-muted)]">
-              Preview your caption and settings. Export is always available; official platform
-              posting requires approved API access.
-            </p>
-          </div>
+          <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold text-[var(--bd-text)]">
+            Publish
+          </h2>
           <button
             type="button"
             onClick={onClose}
@@ -102,7 +116,9 @@ export function PublishPanel({
         </div>
 
         <div className="space-y-2">
-          <label className="text-xs font-medium text-[var(--bd-text-muted)]">Caption</label>
+          <label className="text-xs font-medium text-[var(--bd-text-muted)]">
+            Caption
+          </label>
           <textarea
             value={caption}
             onChange={(e) => onCaptionChange(e.target.value)}
@@ -117,7 +133,9 @@ export function PublishPanel({
         </div>
 
         <div className="space-y-2">
-          <p className="text-xs font-medium text-[var(--bd-text-muted)]">Privacy</p>
+          <p className="text-xs font-medium text-[var(--bd-text-muted)]">
+            Privacy
+          </p>
           <div className="flex flex-wrap gap-2">
             {PRIVACY.map((opt) => (
               <button
@@ -135,40 +153,20 @@ export function PublishPanel({
               </button>
             ))}
           </div>
-        </div>
-
-        <div className="flex flex-wrap gap-4 text-xs text-[var(--bd-text-muted)]">
-          <label className="inline-flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={allowComments}
-              onChange={(e) => setAllowComments(e.target.checked)}
-              className="accent-[var(--bd-accent)]"
-            />
-            Allow comments
-          </label>
-          <label className="inline-flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={allowDuet}
-              onChange={(e) => setAllowDuet(e.target.checked)}
-              className="accent-[var(--bd-accent)]"
-            />
-            Allow duet / stitch
-          </label>
+          <p className="text-[11px] text-[var(--bd-text-faint)]">
+            Unaudited TikTok apps usually require Private until Content Posting
+            is approved.
+          </p>
         </div>
 
         <div className="space-y-2 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-bg)] p-3">
           <p className="text-xs font-medium text-[var(--bd-text)]">TikTok</p>
           <p className="text-[11px] leading-relaxed text-[var(--bd-text-faint)]">
             {publishReady
-              ? `Connected${tiktok?.display_name ? ` as ${tiktok.display_name}` : ''}. Publish uses the official Content Posting API.`
+              ? `Connected${tiktok?.display_name ? ` as ${tiktok.display_name}` : ''}.`
               : tiktok?.reason ||
-                'Connect TikTok in Settings after Content Posting API + Login Kit are configured. Browser automation is not used in Studio.'}
+                'Connect TikTok in Settings first.'}
           </p>
-          {authNote && (
-            <p className="text-[11px] text-[var(--bd-text-faint)]">{authNote}</p>
-          )}
           <Link
             href="/settings"
             className="inline-block text-[11px] text-[var(--bd-accent)] underline-offset-4 hover:underline"
@@ -177,31 +175,27 @@ export function PublishPanel({
           </Link>
         </div>
 
+        {statusNote && (
+          <p className="text-[11px] text-[var(--bd-accent)]">{statusNote}</p>
+        )}
+        {error && (
+          <p className="text-[11px] text-red-400">{error}</p>
+        )}
+
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <Button
             variant="primary"
             size="sm"
-            className="gap-1.5"
-            disabled={!canExport || exporting}
-            onClick={onExport}
-          >
-            <Download className="h-3.5 w-3.5" />
-            {exporting ? 'Exporting…' : 'Export MP4'}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!publishReady}
+            disabled={!publishReady || !canPublish || publishing}
             title={
               publishReady
-                ? 'Publish to TikTok (upload endpoint next)'
+                ? 'Render timeline and post to TikTok'
                 : 'Connect TikTok in Settings first'
             }
+            onClick={() => void handlePublish()}
           >
-            Publish to TikTok
+            {publishing ? 'Posting…' : 'Publish to TikTok'}
           </Button>
-          {/* Keep privacy/interaction choices in state for when APIs land */}
-          <Input type="hidden" value={privacy} readOnly className="hidden" />
         </div>
       </div>
     </div>
