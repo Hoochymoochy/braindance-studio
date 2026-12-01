@@ -90,6 +90,31 @@ export async function deleteProject(id: string): Promise<void> {
   }
 }
 
+function posterPublicBaseUrl(): string {
+  return (process.env.NEXT_PUBLIC_CLIP_API_BASE_URL || '').replace(/\/+$/, '');
+}
+
+async function readApiError(res: Response): Promise<string> {
+  const text = await res.text().catch(() => '');
+  if (!text) return `Request failed (${res.status})`;
+  try {
+    const parsed = JSON.parse(text) as {
+      error?: string;
+      detail?: string;
+    };
+    return (
+      parsed.error ||
+      (typeof parsed.detail === 'string' ? parsed.detail : '') ||
+      text.slice(0, 200)
+    );
+  } catch {
+    if (res.status === 413 || /^Request Entity/i.test(text)) {
+      return 'File is too large to upload through the web app. Use a smaller/shorter clip.';
+    }
+    return text.slice(0, 200);
+  }
+}
+
 export async function uploadProjectAsset(
   projectId: string,
   file: Blob,
@@ -108,15 +133,30 @@ export async function uploadProjectAsset(
   if (meta.width != null) form.append('width', String(meta.width));
   if (meta.height != null) form.append('height', String(meta.height));
 
-  const res = await fetch(
-    `/api/projects/${encodeURIComponent(projectId)}/assets`,
-    { method: 'POST', body: form, headers: await authHeaders() }
-  );
-  const data = await res.json();
-  if (!res.ok || !data.success || !data.asset) {
-    throw new Error(data.error || 'Failed to upload asset');
+  // Upload directly to the poster host so large clips are not blocked by
+  // Vercel's ~4.5MB serverless body limit ("Request Entity Too Large").
+  const poster = posterPublicBaseUrl();
+  const url = poster
+    ? `${poster}/api/projects/${encodeURIComponent(projectId)}/assets`
+    : `/api/projects/${encodeURIComponent(projectId)}/assets`;
+
+  const res = await fetch(url, {
+    method: 'POST',
+    body: form,
+    headers: await authHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(await readApiError(res));
   }
-  return data.asset as ProjectAssetMeta;
+  const data = (await res.json().catch(() => null)) as {
+    success?: boolean;
+    asset?: ProjectAssetMeta;
+    error?: string;
+  } | null;
+  if (!data?.success || !data.asset) {
+    throw new Error(data?.error || 'Failed to upload asset');
+  }
+  return data.asset;
 }
 
 export async function deleteProjectAsset(

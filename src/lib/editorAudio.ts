@@ -232,12 +232,26 @@ export async function convertToMp3Blob(
   form.append('file', file, filename);
   if (title?.trim()) form.append('title', title.trim());
 
-  const res = await fetch('/api/media/to-mp3', { method: 'POST', body: form });
+  const poster = (process.env.NEXT_PUBLIC_CLIP_API_BASE_URL || '').replace(
+    /\/+$/,
+    ''
+  );
+  // Prefer direct poster upload so large media skips Vercel's body limit.
+  const url = poster ? `${poster}/api/media/to-mp3` : '/api/media/to-mp3';
+  const res = await fetch(url, { method: 'POST', body: form });
   if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(
-      (data && (data.error || data.detail)) || `MP3 conversion failed (${res.status})`
-    );
+    const text = await res.text().catch(() => '');
+    let detail = text.slice(0, 400);
+    try {
+      const parsed = JSON.parse(text) as { error?: string; detail?: string };
+      detail = parsed.error || parsed.detail || detail;
+    } catch {
+      if (res.status === 413 || /^Request Entity/i.test(text)) {
+        detail =
+          'File is too large to convert through the web app. Use a smaller clip.';
+      }
+    }
+    throw new Error(detail || `MP3 conversion failed (${res.status})`);
   }
   return res.blob();
 }
