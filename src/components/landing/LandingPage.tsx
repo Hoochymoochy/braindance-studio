@@ -18,7 +18,7 @@ export function LandingPage() {
         />
       </div>
 
-      <section className="relative mx-auto grid w-full max-w-[1400px] flex-1 grid-cols-1 items-center gap-10 px-4 py-10 sm:px-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:gap-10 xl:overflow-hidden xl:py-0 xl:min-h-screen">
+      <section className="relative mx-auto grid w-full max-w-[1400px] flex-1 grid-cols-1 items-center gap-10 px-4 py-10 sm:px-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:gap-10 xl:overflow-hidden xl:py-0 xl:min-h-[calc(100vh-3.5rem)]">
         <div className="landing-rise relative z-10 max-w-2xl space-y-7 xl:space-y-8">
           <p className="font-[family-name:var(--font-display)] text-[clamp(3.25rem,10vw,6.5rem)] font-bold leading-[0.88] tracking-[-0.04em] text-[var(--bd-text)]">
             Braindance
