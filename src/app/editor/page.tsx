@@ -97,6 +97,7 @@ import {
   projectAssetUrl,
 } from '@/lib/projects';
 import { buildWorkspacePath, resolveOpenProjectId } from '@/lib/editorRoutes';
+import { authHeaders } from '@/lib/authHeaders';
 import type { EditorProjectSummary } from '@/types/project';
 import {
   DEFAULT_OVERLAY_FONT,
