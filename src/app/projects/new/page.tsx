@@ -158,8 +158,8 @@ export default function NewProjectPage() {
                   Import from YouTube
                 </span>
                 <span className="mt-1 block text-sm text-[var(--bd-text-muted)]">
-                  Paste a set URL, pick a moment (or scan comments), render a clean cut, then open it
-                  here as a project.
+                  Paste a set URL, pick moments, process with your active templates into Library —
+                  or open a clean cut as a project.
                 </span>
               </span>
             </Link>

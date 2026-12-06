@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  CheckSquare,
   Clock,
   Video,
   Download,
@@ -14,6 +15,9 @@ import {
   Loader2,
   Search,
   FolderPlus,
+  LayoutTemplate,
+  Library,
+  Square,
 } from 'lucide-react';
 import {
   parseTimeToSeconds,
@@ -33,11 +37,14 @@ import { Input } from '@/components/ui/Input';
 import { Panel } from '@/components/ui/Panel';
 import { cn } from '@/lib/cn';
 
+type OutcomeMode = 'templates' | 'project';
+
 export default function StudioPage() {
   const router = useRouter();
   const [url, setUrl] = useState('');
   const [start, setStart] = useState('00:00:00');
   const [end, setEnd] = useState('00:00:30');
+  const [outcomeMode, setOutcomeMode] = useState<OutcomeMode>('templates');
 
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -54,6 +61,12 @@ export default function StudioPage() {
   const [momentsMessage, setMomentsMessage] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [selectedRank, setSelectedRank] = useState<number | null>(null);
+  const [selectedRanks, setSelectedRanks] = useState<Set<number>>(new Set());
+
+  const [hasActiveTemplate, setHasActiveTemplate] = useState(false);
+  const [processingLibrary, setProcessingLibrary] = useState(false);
+  const [pollingIds, setPollingIds] = useState<string[]>([]);
+  const [libraryReadyCount, setLibraryReadyCount] = useState(0);
 
   const startSec = parseTimeToSeconds(start);
   const endSec = parseTimeToSeconds(end);
@@ -61,11 +74,41 @@ export default function StudioPage() {
     startSec !== null && endSec !== null && endSec > startSec ? endSec - startSec : null;
   const youtubeId = extractYoutubeId(url);
   const embedSrc = youtubeEmbedUrl(url, startSec, endSec);
+  const selectedCount = selectedRanks.size;
+
+  const loadActiveTemplateFlag = useCallback(async () => {
+    try {
+      const res = await fetch('/api/templates', {
+        cache: 'no-store',
+        headers: await authHeaders(),
+      });
+      const data = await res.json();
+      if (!res.ok || data.success === false) {
+        setHasActiveTemplate(false);
+        return false;
+      }
+      const rows = (data.templates || []) as Array<{
+        active?: boolean;
+        ready?: boolean;
+      }>;
+      const ok = rows.some((t) => t.active && t.ready);
+      setHasActiveTemplate(ok);
+      return ok;
+    } catch {
+      setHasActiveTemplate(false);
+      return false;
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadActiveTemplateFlag();
+  }, [loadActiveTemplateFlag]);
 
   useEffect(() => {
     setMoments([]);
     setMomentsMessage(null);
     setSelectedRank(null);
+    setSelectedRanks(new Set());
 
     if (!url || url.length < 10) {
       setDuplicateWarning(null);
@@ -95,6 +138,59 @@ export default function StudioPage() {
     return () => clearTimeout(timer);
   }, [url]);
 
+  useEffect(() => {
+    if (pollingIds.length === 0) return;
+
+    let cancelled = false;
+    const poll = async () => {
+      const still: string[] = [];
+      let newlyReady = 0;
+      for (const id of pollingIds) {
+        try {
+          const res = await fetch(`/api/review/${encodeURIComponent(id)}`, {
+            cache: 'no-store',
+            headers: await authHeaders(),
+          });
+          const data = await res.json();
+          if (cancelled) return;
+          const status = String(data.candidate?.status || data.status || '').toLowerCase();
+          if (status === 'queued') {
+            newlyReady += 1;
+            continue;
+          }
+          if (status === 'failed' || status === 'awaiting_review') {
+            const err =
+              data.candidate?.error_message ||
+              data.error ||
+              'Render failed — check Templates and try again.';
+            setErrorMessage(String(err).slice(0, 400));
+            continue;
+          }
+          still.push(id);
+        } catch {
+          still.push(id);
+        }
+      }
+      if (cancelled) return;
+      if (newlyReady > 0) {
+        setLibraryReadyCount((n) => n + newlyReady);
+        setSuccessMessage(
+          newlyReady === 1
+            ? 'Ready in Library — open it to pick the template variant.'
+            : `${newlyReady} clips ready in Library — open it to pick template variants.`
+        );
+      }
+      setPollingIds(still);
+    };
+
+    void poll();
+    const interval = setInterval(() => void poll(), 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [pollingIds]);
+
   const handleScanComments = async () => {
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -108,6 +204,7 @@ export default function StudioPage() {
     setScanning(true);
     setMoments([]);
     setSelectedRank(null);
+    setSelectedRanks(new Set());
 
     try {
       const res = await fetch('/api/studio/comments', {
@@ -136,7 +233,7 @@ export default function StudioPage() {
         setMomentsMessage(
           `Found ${entries.length} moment${entries.length === 1 ? '' : 's'} from ${
             data.scanned ?? '?'
-          } comments — pick one to fill the clip window.`
+          } comments — select for processing, or tap one to fill the clip window.`
         );
       }
     } catch (err: unknown) {
@@ -155,10 +252,110 @@ export default function StudioPage() {
     setSuccessMessage(null);
   };
 
+  const toggleMomentSelect = (rank: number) => {
+    setSelectedRanks((prev) => {
+      const next = new Set(prev);
+      if (next.has(rank)) next.delete(rank);
+      else next.add(rank);
+      return next;
+    });
+  };
+
+  const selectAllMoments = () => {
+    if (selectedRanks.size === moments.length) {
+      setSelectedRanks(new Set());
+    } else {
+      setSelectedRanks(new Set(moments.map((m) => m.rank)));
+    }
+  };
+
   const selectedMoment =
     selectedRank != null
       ? moments.find((m) => m.rank === selectedRank) ?? null
       : null;
+
+  const buildMomentsPayload = () => {
+    if (selectedRanks.size > 0) {
+      return moments
+        .filter((m) => selectedRanks.has(m.rank))
+        .map((m) => ({
+          start: m.entry_timestamp,
+          end: m.end_timestamp,
+          text: m.text,
+          comments: (m.comments || []).map((c) => ({ text: c.text })),
+        }));
+    }
+    return [
+      {
+        start: start.trim(),
+        end: end.trim(),
+        text: selectedMoment?.text || '',
+        comments: (selectedMoment?.comments || []).map((c) => ({ text: c.text })),
+      },
+    ];
+  };
+
+  const handleProcessToLibrary = async () => {
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setLibraryReadyCount(0);
+
+    if (!url.trim()) {
+      setErrorMessage('Please enter a YouTube video URL.');
+      return;
+    }
+
+    const momentsPayload = buildMomentsPayload();
+    if (
+      momentsPayload.some(
+        (m) => !String(m.start || '').trim() || !String(m.end || '').trim()
+      )
+    ) {
+      setErrorMessage('Please enter start and end timestamps, or select moments.');
+      return;
+    }
+
+    const ok = await loadActiveTemplateFlag();
+    if (!ok) {
+      setErrorMessage(
+        'Turn on an active template in Templates first, then process here.'
+      );
+      return;
+    }
+
+    setProcessingLibrary(true);
+    try {
+      const res = await fetch('/api/studio/process-to-library', {
+        method: 'POST',
+        headers: await authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          url: url.trim(),
+          moments: momentsPayload,
+          process: true,
+          generate_caption: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error || data.detail || 'Failed to process');
+      }
+
+      const candidates = (data.candidates || []) as Array<{ id?: string }>;
+      const ids = candidates.map((c) => String(c.id || '')).filter(Boolean);
+      if (ids.length) {
+        setPollingIds((prev) => Array.from(new Set([...prev, ...ids])));
+      }
+      setSuccessMessage(
+        data.message ||
+          `Processing ${ids.length || momentsPayload.length} moment(s) — watch Library for results.`
+      );
+      setSelectedRanks(new Set());
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProcessingLibrary(false);
+    }
+  };
 
   const handleOpenAsProject = async () => {
     if (!renderClipId || renderPhase !== 'ready') return;
@@ -305,6 +502,11 @@ export default function StudioPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (outcomeMode === 'templates') {
+      await handleProcessToLibrary();
+      return;
+    }
+
     setErrorMessage(null);
     setSuccessMessage(null);
     setRenderClipId(null);
@@ -375,6 +577,10 @@ export default function StudioPage() {
     }
   };
 
+  const busy =
+    submitting || processingLibrary || renderPhase === 'rendering';
+  const waitingOnLibrary = pollingIds.length > 0;
+
   return (
     <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 py-8 sm:px-6 sm:py-10">
       <div className="mb-8 space-y-1.5 sm:mb-10">
@@ -388,13 +594,84 @@ export default function StudioPage() {
           Import from YouTube
         </h1>
         <p className="max-w-lg text-sm text-[var(--bd-text-muted)]">
-          Cut a moment from a DJ set and download a clean MP4 — add hooks and edit in the
-          workspace.
+          Cut a moment from a DJ set, process it with your active templates into Library,
+          or open a clean cut as a project.
         </p>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
         <form onSubmit={handleSubmit} className="space-y-4 lg:col-span-7">
+          <Panel className="space-y-3">
+            <h2 className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
+              Outcome
+            </h2>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setOutcomeMode('templates')}
+                className={cn(
+                  'rounded-sm border p-3 text-left transition',
+                  outcomeMode === 'templates'
+                    ? 'border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)]'
+                    : 'border-[var(--bd-border)] bg-[var(--bd-bg)] hover:border-[var(--bd-text-faint)]'
+                )}
+              >
+                <span className="flex items-center gap-1.5 text-sm font-medium text-[var(--bd-text)]">
+                  <LayoutTemplate className="h-3.5 w-3.5 text-[var(--bd-accent)]" />
+                  Templates → Library
+                </span>
+                <span className="mt-1 block text-[11px] leading-relaxed text-[var(--bd-text-faint)]">
+                  Same as Discover Process — final shorts land in Library per active
+                  template.
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOutcomeMode('project')}
+                className={cn(
+                  'rounded-sm border p-3 text-left transition',
+                  outcomeMode === 'project'
+                    ? 'border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)]'
+                    : 'border-[var(--bd-border)] bg-[var(--bd-bg)] hover:border-[var(--bd-text-faint)]'
+                )}
+              >
+                <span className="flex items-center gap-1.5 text-sm font-medium text-[var(--bd-text)]">
+                  <FolderPlus className="h-3.5 w-3.5 text-[var(--bd-accent)]" />
+                  Clean project
+                </span>
+                <span className="mt-1 block text-[11px] leading-relaxed text-[var(--bd-text-faint)]">
+                  Render a clean MP4 and open it in the editor (no template bake).
+                </span>
+              </button>
+            </div>
+            {outcomeMode === 'templates' && (
+              <p className="text-[11px] text-[var(--bd-text-faint)]">
+                {hasActiveTemplate ? (
+                  <>
+                    Active template ready.{' '}
+                    <Link
+                      href="/templates"
+                      className="text-[var(--bd-accent)] underline-offset-2 hover:underline"
+                    >
+                      Manage templates
+                    </Link>
+                  </>
+                ) : (
+                  <>
+                    No active template —{' '}
+                    <Link
+                      href="/templates"
+                      className="text-[var(--bd-accent)] underline-offset-2 hover:underline"
+                    >
+                      turn one on in Templates
+                    </Link>{' '}
+                    first.
+                  </>
+                )}
+              </p>
+            )}
+          </Panel>
+
           <Panel className="space-y-4">
             <h2 className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
               Set & moment
@@ -443,36 +720,79 @@ export default function StudioPage() {
                   </p>
                 )}
 
+                {moments.length > 0 && outcomeMode === 'templates' && (
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={selectAllMoments}
+                      className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--bd-text-muted)] transition hover:text-[var(--bd-text)]"
+                    >
+                      {selectedRanks.size === moments.length ? (
+                        <CheckSquare className="h-3.5 w-3.5 text-[var(--bd-accent)]" />
+                      ) : (
+                        <Square className="h-3.5 w-3.5" />
+                      )}
+                      {selectedRanks.size === moments.length
+                        ? 'Clear selection'
+                        : 'Select all'}
+                    </button>
+                    {selectedCount > 0 && (
+                      <span className="text-[11px] text-[var(--bd-accent)]">
+                        {selectedCount} selected
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {moments.length > 0 && (
                   <div className="max-h-56 space-y-1.5 overflow-y-auto">
                     {moments.map((m) => {
                       const active = selectedRank === m.rank;
+                      const checked = selectedRanks.has(m.rank);
                       return (
-                        <button
+                        <div
                           key={m.rank}
-                          type="button"
-                          onClick={() => handleSelectMoment(m)}
                           className={cn(
-                            'w-full rounded-sm border p-2.5 text-left transition',
-                            active
+                            'flex w-full items-stretch gap-1 rounded-sm border transition',
+                            active || checked
                               ? 'border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)]'
-                              : 'border-[var(--bd-border)] bg-[var(--bd-bg)] hover:border-[var(--bd-text-faint)]'
+                              : 'border-[var(--bd-border)] bg-[var(--bd-bg)]'
                           )}
                         >
-                          <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-[var(--bd-text-faint)]">
-                            <span className="font-mono text-[var(--bd-accent)]">
-                              {m.entry_timestamp} → {m.end_timestamp}
-                              {m.duration_sec ? ` · ${m.duration_sec}s` : ''}
-                            </span>
-                            <span className="flex items-center gap-0.5 font-medium text-[var(--bd-warning)]">
-                              <Flame className="h-2.5 w-2.5" />
-                              {m.likes_label || m.like_count || m.likes || 0}
-                            </span>
-                          </div>
-                          <p className="line-clamp-2 text-[11px] leading-relaxed text-[var(--bd-text-muted)]">
-                            &ldquo;{m.text}&rdquo;
-                          </p>
-                        </button>
+                          {outcomeMode === 'templates' && (
+                            <button
+                              type="button"
+                              onClick={() => toggleMomentSelect(m.rank)}
+                              className="flex items-center px-2 text-[var(--bd-text-muted)] hover:text-[var(--bd-text)]"
+                              aria-label={checked ? 'Deselect moment' : 'Select moment'}
+                            >
+                              {checked ? (
+                                <CheckSquare className="h-4 w-4 text-[var(--bd-accent)]" />
+                              ) : (
+                                <Square className="h-4 w-4" />
+                              )}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleSelectMoment(m)}
+                            className="min-w-0 flex-1 p-2.5 text-left"
+                          >
+                            <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-[var(--bd-text-faint)]">
+                              <span className="font-mono text-[var(--bd-accent)]">
+                                {m.entry_timestamp} → {m.end_timestamp}
+                                {m.duration_sec ? ` · ${m.duration_sec}s` : ''}
+                              </span>
+                              <span className="flex items-center gap-0.5 font-medium text-[var(--bd-warning)]">
+                                <Flame className="h-2.5 w-2.5" />
+                                {m.likes_label || m.like_count || m.likes || 0}
+                              </span>
+                            </div>
+                            <p className="line-clamp-2 text-[11px] leading-relaxed text-[var(--bd-text-muted)]">
+                              &ldquo;{m.text}&rdquo;
+                            </p>
+                          </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -515,6 +835,9 @@ export default function StudioPage() {
                 <span>
                   Duration:{' '}
                   <strong className="font-mono font-medium">{duration}s</strong>
+                  {outcomeMode === 'templates' && selectedCount > 1
+                    ? ` · processing ${selectedCount} selected`
+                    : null}
                 </span>
               </div>
             )}
@@ -528,17 +851,31 @@ export default function StudioPage() {
           )}
 
           {successMessage && (
-            <div className="flex items-center gap-2 rounded-sm border border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)] px-3 py-2.5 text-xs text-[var(--bd-accent)]">
-              {renderPhase === 'rendering' ? (
-                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-              ) : (
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <div className="flex flex-col gap-2 rounded-sm border border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)] px-3 py-2.5 text-xs text-[var(--bd-accent)]">
+              <div className="flex items-center gap-2">
+                {busy || waitingOnLibrary ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                )}
+                <span>{successMessage}</span>
+              </div>
+              {(waitingOnLibrary || libraryReadyCount > 0) && (
+                <Link
+                  href="/library"
+                  className="inline-flex items-center gap-1.5 font-medium underline-offset-2 hover:underline"
+                >
+                  <Library className="h-3.5 w-3.5" />
+                  Open Library
+                  {libraryReadyCount > 0
+                    ? ` (${libraryReadyCount} ready)`
+                    : ' (processing…)'}
+                </Link>
               )}
-              <span>{successMessage}</span>
             </div>
           )}
 
-          {renderPhase === 'ready' && downloadUrl && (
+          {outcomeMode === 'project' && renderPhase === 'ready' && downloadUrl && (
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button
                 type="button"
@@ -573,20 +910,28 @@ export default function StudioPage() {
             type="submit"
             variant="primary"
             className="w-full gap-1.5"
-            disabled={submitting || renderPhase === 'rendering'}
+            disabled={busy}
           >
-            {submitting || renderPhase === 'rendering' ? (
+            {busy ? (
               <Loader2 className="h-4 w-4 animate-spin" />
+            ) : outcomeMode === 'templates' ? (
+              <LayoutTemplate className="h-4 w-4" />
             ) : (
               <Download className="h-4 w-4" />
             )}
-            {submitting
-              ? 'Starting render…'
-              : renderPhase === 'rendering'
-                ? 'Rendering…'
-                : renderPhase === 'ready'
-                  ? 'Render another clip'
-                  : 'Create & download clip'}
+            {outcomeMode === 'templates'
+              ? processingLibrary
+                ? 'Processing…'
+                : selectedCount > 1
+                  ? `Process ${selectedCount} with templates`
+                  : 'Process with templates'
+              : submitting
+                ? 'Starting render…'
+                : renderPhase === 'rendering'
+                  ? 'Rendering…'
+                  : renderPhase === 'ready'
+                    ? 'Render another clip'
+                    : 'Create & download clip'}
           </Button>
         </form>
 
@@ -632,14 +977,25 @@ export default function StudioPage() {
                 </span>
               </div>
               <div className="flex justify-between gap-3 pt-1">
-                <span>Auto tags</span>
+                <span>Mode</span>
                 <span className="text-right text-[var(--bd-text-muted)]">
-                  {STUDIO_AUTO_TAGS.join(' ')}
+                  {outcomeMode === 'templates'
+                    ? 'Active templates → Library'
+                    : 'Clean project'}
                 </span>
               </div>
+              {outcomeMode === 'project' && (
+                <div className="flex justify-between gap-3 pt-1">
+                  <span>Auto tags</span>
+                  <span className="text-right text-[var(--bd-text-muted)]">
+                    {STUDIO_AUTO_TAGS.join(' ')}
+                  </span>
+                </div>
+              )}
               <p className="pt-1 leading-relaxed">
-                Open as project saves a description and a folder you can reopen in the
-                editor later. Auto tags are appended to the caption.
+                {outcomeMode === 'templates'
+                  ? 'Select moments (or set start/end), then Process. Final exports appear in Library under each active template.'
+                  : 'Open as project saves a description and a folder you can reopen in the editor later.'}
               </p>
             </div>
           </Panel>
