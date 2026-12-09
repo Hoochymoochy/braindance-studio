@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Loader2, ShieldAlert } from 'lucide-react';
 import { authHeaders } from '@/lib/authHeaders';
+import { isYoutubeDownloadAuthError } from '@/lib/youtubeDownloadErrors';
 import { Button } from '@/components/ui/Button';
 import { cn } from '@/lib/cn';
 
@@ -31,14 +32,9 @@ function isAuthFailureText(text: string | null | undefined): boolean {
   const t = (text || '').toLowerCase();
   if (!t) return false;
   return (
-    t.includes('sign in') ||
-    t.includes('not a bot') ||
-    t.includes('cookies are missing') ||
-    t.includes('cookie file') ||
-    t.includes('netscape format') ||
-    t.includes('requested format is not available') ||
-    t.includes('only images are available') ||
-    t.includes('no video formats found')
+    isYoutubeDownloadAuthError(t) ||
+    t.includes("couldn't download a preview") ||
+    t.includes("couldn't download the youtube segment")
   );
 }
 

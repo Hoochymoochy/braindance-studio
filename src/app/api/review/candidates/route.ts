@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getPosterApiBaseUrl } from '@/lib/config';
 import { authForwardHeaders } from '@/lib/posterProxy';
 import { getServiceSupabase } from '@/lib/supabase';
+import { friendlyYoutubeDownloadError } from '@/lib/youtubeDownloadErrors';
 import {
   isYoutubeImportDenied,
   requireYoutubeImportAccess,
@@ -24,6 +25,17 @@ function withPreviewCacheBust(
   return url;
 }
 
+function withFriendlyError(c: Record<string, unknown>): Record<string, unknown> {
+  const status = String(c.status || '').toLowerCase();
+  const stage = status === 'failed' ? 'preview' : 'export';
+  const err = c.error_message;
+  if (typeof err !== 'string' || !err.trim()) return c;
+  return {
+    ...c,
+    error_message: friendlyYoutubeDownloadError(err, stage),
+  };
+}
+
 export async function GET(req: NextRequest) {
   const access = await requireYoutubeImportAccess(req);
   if (isYoutubeImportDenied(access)) return access;
@@ -42,10 +54,14 @@ export async function GET(req: NextRequest) {
       });
       if (res.ok) {
         const data = await res.json();
-        const mapRow = (c: Record<string, unknown>) => ({
-          ...c,
-          preview_url: withPreviewCacheBust(c.preview_url as string | null, posterUrl),
-        });
+        const mapRow = (c: Record<string, unknown>) =>
+          withFriendlyError({
+            ...c,
+            preview_url: withPreviewCacheBust(
+              c.preview_url as string | null,
+              posterUrl
+            ),
+          });
         const candidates = (data.candidates || []).map(mapRow);
         const ready = (data.ready || []).map(mapRow);
         return NextResponse.json({
@@ -81,10 +97,14 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
-    const mapRow = (c: Record<string, unknown>) => ({
-      ...c,
-      preview_url: withPreviewCacheBust(c.preview_url as string | null, posterUrl),
-    });
+    const mapRow = (c: Record<string, unknown>) =>
+      withFriendlyError({
+        ...c,
+        preview_url: withPreviewCacheBust(
+          c.preview_url as string | null,
+          posterUrl
+        ),
+      });
 
     const candidates = (data || []).map(mapRow);
 

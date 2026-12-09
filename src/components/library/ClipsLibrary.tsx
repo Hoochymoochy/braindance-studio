@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, Download, Loader2, Trash2, Upload } from 'lucide-react';
+import { Download, Loader2, Trash2, Upload } from 'lucide-react';
 import type { DiscoveryCandidate } from '@/types';
 import { useAuth } from '@/lib/auth';
 import { authHeaders } from '@/lib/authHeaders';
@@ -21,7 +21,7 @@ type QueueItem = {
   id: string;
   clipId: string | null;
   title: string;
-  status: 'ready' | 'processing' | 'failed';
+  status: 'ready' | 'processing';
   candidate: DiscoveryCandidate;
 };
 
@@ -60,19 +60,11 @@ function isProcessingClip(c: DiscoveryCandidate): boolean {
   return c.status === 'approved' || c.status === 'rendering';
 }
 
-function isRecentFailedClip(c: DiscoveryCandidate): boolean {
-  if (c.status !== 'failed' || !c.error_message) return false;
-  const updated = Date.parse(String(c.updated_at || ''));
-  if (!Number.isFinite(updated)) return false;
-  return Date.now() - updated < 24 * 60 * 60 * 1000;
-}
-
 export function ClipsLibrary() {
   const auth = useAuth();
   const showInternal = canUseYoutubeImport(auth.user?.email);
   const [ready, setReady] = useState<DiscoveryCandidate[]>([]);
   const [processing, setProcessing] = useState<DiscoveryCandidate[]>([]);
-  const [failed, setFailed] = useState<DiscoveryCandidate[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
@@ -117,7 +109,6 @@ export function ClipsLibrary() {
     if (!showInternal) {
       setReady([]);
       setProcessing([]);
-      setFailed([]);
       setLoading(false);
       setError(null);
       return;
@@ -133,18 +124,13 @@ export function ClipsLibrary() {
         throw new Error(data.error || data.detail || 'Failed to load clips');
       }
       const rows = (data.ready || []) as DiscoveryCandidate[];
+      // Library = exports you started (ready / still rendering). Skip Discover
+      // preview failures — those moments were never approved or downloaded.
       const nextReady = rows.filter(isReadyClip);
       const nextProcessing = rows.filter(isProcessingClip);
-      const nextFailed = rows
-        .filter(isRecentFailedClip)
-        .sort((a, b) =>
-          String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
-        )
-        .slice(0, 8);
 
       setReady(nextReady);
       setProcessing(nextProcessing);
-      setFailed(nextFailed);
       // Quiet polls should not wipe a publish / action error the user is reading.
       if (!opts?.quiet) setError(null);
       setPreviewId((prev) => {
@@ -213,15 +199,8 @@ export function ClipsLibrary() {
       status: 'processing' as const,
       candidate: c,
     }));
-    const failedItems: QueueItem[] = failed.map((c) => ({
-      id: c.id,
-      clipId: null,
-      title: shortTitle(c),
-      status: 'failed' as const,
-      candidate: c,
-    }));
-    return [...readyItems, ...processingItems, ...failedItems];
-  }, [ready, processing, failed]);
+    return [...readyItems, ...processingItems];
+  }, [ready, processing]);
 
   const selectableReady = useMemo(
     () => queueItems.filter((q) => q.status === 'ready' && q.clipId),
@@ -696,9 +675,8 @@ export function ClipsLibrary() {
                   item.clipId === activeClipId;
                 const canSelect =
                   item.status === 'ready' && Boolean(item.clipId);
-                const canDelete =
-                  item.status === 'ready' || item.status === 'failed';
-                const busy = deletingId === item.id;
+                  const canDelete = item.status === 'ready';
+                  const busy = deletingId === item.id;
                 return (
                   <li key={item.id} className="flex items-stretch">
                     <button
@@ -725,12 +703,6 @@ export function ClipsLibrary() {
                             {item.title}
                           </span>
                         </span>
-                        {item.status === 'failed' &&
-                          item.candidate.error_message && (
-                            <span className="mt-1 block line-clamp-2 text-[11px] text-[var(--bd-danger)]/80">
-                              {item.candidate.error_message}
-                            </span>
-                          )}
                       </span>
                     </button>
                     {canDelete && (
@@ -764,29 +736,6 @@ export function ClipsLibrary() {
         </div>
       )}
 
-      {failed.length > 0 && ready.length === 0 && processing.length === 0 && (
-        <section className="space-y-2 rounded-sm border border-[var(--bd-danger)]/25 bg-[var(--bd-danger-dim)] p-4">
-          <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--bd-danger)]">
-            <AlertTriangle className="h-3.5 w-3.5" />
-            Recent failures
-          </h2>
-          <ul className="space-y-2">
-            {failed.map((c) => (
-              <li
-                key={c.id}
-                className="rounded-sm border border-[var(--bd-danger)]/20 bg-black/20 px-3 py-2"
-              >
-                <p className="truncate text-xs font-semibold text-[var(--bd-danger)]">
-                  {c.caption || c.title || 'Untitled'}
-                </p>
-                <p className="mt-1 break-words text-[11px] text-[var(--bd-danger)]/70">
-                  {c.error_message}
-                </p>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
     </div>
   );
 }
