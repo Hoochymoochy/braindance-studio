@@ -7,7 +7,6 @@ import {
   CheckSquare,
   Loader2,
   RefreshCw,
-  Search,
   Square,
   Type,
   X,
@@ -39,11 +38,6 @@ export default function DiscoverPage() {
   const [forceYoutubeAuth, setForceYoutubeAuth] = useState(false);
   const [editingCaption, setEditingCaption] = useState(false);
   const [captionDraft, setCaptionDraft] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchMaxAgeDays, setSearchMaxAgeDays] = useState(7);
-  const [searchMaxResults, setSearchMaxResults] = useState(15);
-  const [searchMaxRuns, setSearchMaxRuns] = useState(8);
-  const [searching, setSearching] = useState(false);
 
   const current = useMemo(
     () => candidates.find((c) => c.id === focusId) || candidates[0] || null,
@@ -122,7 +116,7 @@ export default function DiscoverPage() {
   }, [load, loadActiveTemplateFlag]);
 
   const refreshDiscover = useCallback(async () => {
-    if (refreshing || acting || searching) return;
+    if (refreshing || acting) return;
     setRefreshing(true);
     setError(null);
     setMessage(null);
@@ -162,78 +156,7 @@ export default function DiscoverPage() {
     } finally {
       setRefreshing(false);
     }
-  }, [acting, load, refreshing, searching]);
-
-  const runYoutubeSearch = useCallback(async () => {
-    const q = searchQuery.trim();
-    if (!q || searching || refreshing || acting) return;
-    setSearching(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const res = await fetch('/api/discover/search', {
-        method: 'POST',
-        headers: await authHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          query: q,
-          max_age_days: searchMaxAgeDays,
-          max_results: searchMaxResults,
-          max_runs: searchMaxRuns,
-          process: true,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.success === false) {
-        throw new Error(data.error || data.detail || 'YouTube search failed');
-      }
-      const queue = (data.queue || {}) as {
-        inserted?: number;
-        skipped?: number;
-        matched?: number;
-        dropped_old?: number;
-      };
-      const inserted = Number(queue.inserted || 0);
-      const matched = Number(queue.matched || 0);
-      const droppedOld = Number(queue.dropped_old || 0);
-      const skipped = Number(queue.skipped || 0);
-      const asyncProc = Boolean(data.processing_async || data.processing_started);
-      const maxRuns = Number(data.max_runs || searchMaxRuns);
-      const parts = [
-        `${matched} within ${searchMaxAgeDays}d`,
-        droppedOld > 0 ? `dropped ${droppedOld} older` : null,
-        inserted > 0
-          ? `queued ${inserted} new`
-          : skipped > 0
-            ? 'all already queued'
-            : 'nothing new to queue',
-        asyncProc && inserted + skipped > 0
-          ? `moments generating (up to ${maxRuns} sets) — refresh list shortly`
-          : null,
-      ].filter(Boolean);
-      setMessage(`Search “${q}” — ${parts.join(' · ')}.`);
-      await load();
-      if (asyncProc) {
-        window.setTimeout(() => void load(), 8000);
-        window.setTimeout(() => void load(), 20000);
-        window.setTimeout(() => void load(), 45000);
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(msg);
-      if (youtubeAuthErrorFromText(msg)) setForceYoutubeAuth(true);
-    } finally {
-      setSearching(false);
-    }
-  }, [
-    acting,
-    load,
-    refreshing,
-    searchMaxAgeDays,
-    searchMaxResults,
-    searchMaxRuns,
-    searchQuery,
-    searching,
-  ]);
+  }, [acting, load, refreshing]);
 
   useEffect(() => {
     if (pollingIds.length === 0) return;
@@ -532,8 +455,9 @@ export default function DiscoverPage() {
             Discover
           </h1>
           <p className="max-w-md text-sm text-[var(--bd-text-muted)]">
-            Search YouTube for fresh sets, generate moments in bulk, then review
-            them here. Moments older than 3 days are cleared automatically.
+            Review suggested moments, process with your active template, send
+            keepers to Library. Moments older than 3 days are cleared
+            automatically.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -541,16 +465,16 @@ export default function DiscoverPage() {
             variant="secondary"
             size="sm"
             className="gap-2"
-            disabled={refreshing || searching || acting || loading}
+            disabled={refreshing || acting || loading}
             onClick={() => void refreshDiscover()}
-            title="Pull Braindance feed and process a couple discovery runs"
+            title="Search Braindance for new sets and process discovery runs"
           >
             {refreshing ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <RefreshCw className="h-4 w-4" />
             )}
-            {refreshing ? 'Refreshing…' : 'Braindance feed'}
+            {refreshing ? 'Refreshing…' : 'Find new moments'}
           </Button>
           <Link
             href="/templates"
@@ -560,109 +484,6 @@ export default function DiscoverPage() {
           </Link>
         </div>
       </div>
-
-      <form
-        className="mb-6 flex flex-col gap-3 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)] p-4 sm:p-5"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void runYoutubeSearch();
-        }}
-      >
-        <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor="discover-yt-query"
-            className="text-[11px] font-medium uppercase tracking-wide text-[var(--bd-text-muted)]"
-          >
-            YouTube search
-          </label>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              id="discover-yt-query"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder='e.g. "techno DJ set" or a channel + "live"'
-              disabled={searching || refreshing || acting}
-              className="min-w-0 flex-1 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-bg)] px-3 py-2 text-sm text-[var(--bd-text)] outline-none placeholder:text-[var(--bd-text-faint)] focus:border-[var(--bd-accent-border)]"
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              className="gap-2 shrink-0"
-              disabled={
-                searching ||
-                refreshing ||
-                acting ||
-                !searchQuery.trim()
-              }
-            >
-              {searching ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Search className="h-4 w-4" />
-              )}
-              {searching ? 'Searching…' : 'Search & generate'}
-            </Button>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-4 text-xs text-[var(--bd-text-muted)]">
-          <label className="flex items-center gap-2">
-            <span className="whitespace-nowrap">Max age (days)</span>
-            <input
-              type="number"
-              min={0}
-              max={90}
-              step={1}
-              value={searchMaxAgeDays}
-              onChange={(e) =>
-                setSearchMaxAgeDays(
-                  Math.max(0, Math.min(90, Number(e.target.value) || 0))
-                )
-              }
-              disabled={searching || refreshing || acting}
-              className="w-16 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-bg)] px-2 py-1 text-[var(--bd-text)] outline-none focus:border-[var(--bd-accent-border)]"
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            <span className="whitespace-nowrap">Results</span>
-            <input
-              type="number"
-              min={1}
-              max={40}
-              step={1}
-              value={searchMaxResults}
-              onChange={(e) =>
-                setSearchMaxResults(
-                  Math.max(1, Math.min(40, Number(e.target.value) || 1))
-                )
-              }
-              disabled={searching || refreshing || acting}
-              className="w-16 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-bg)] px-2 py-1 text-[var(--bd-text)] outline-none focus:border-[var(--bd-accent-border)]"
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            <span className="whitespace-nowrap">Process sets</span>
-            <input
-              type="number"
-              min={0}
-              max={15}
-              step={1}
-              value={searchMaxRuns}
-              onChange={(e) =>
-                setSearchMaxRuns(
-                  Math.max(0, Math.min(15, Number(e.target.value) || 0))
-                )
-              }
-              disabled={searching || refreshing || acting}
-              className="w-16 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-bg)] px-2 py-1 text-[var(--bd-text)] outline-none focus:border-[var(--bd-accent-border)]"
-            />
-          </label>
-          <p className="w-full text-[11px] text-[var(--bd-text-faint)] sm:w-auto sm:flex-1">
-            Filters to uploads within max age, queues new videos, then generates
-            moment clips in the background for bulk review below.
-          </p>
-        </div>
-      </form>
 
       <YoutubeDownloadAuthPanel
         forceOpen={forceYoutubeAuth || youtubeAuthErrorFromText(error)}
@@ -698,9 +519,22 @@ export default function DiscoverPage() {
           </p>
           <p className="mt-2 max-w-sm text-sm text-[var(--bd-text-muted)]">
             If YouTube asked you to sign in, reconnect download auth above (or in
-            Studio). Otherwise run a YouTube search to queue recent sets and
-            generate moments for bulk review.
+            Studio). Otherwise hit Find new moments to pull fresh sets.
           </p>
+          <Button
+            variant="primary"
+            size="sm"
+            className="mt-4 gap-2"
+            disabled={refreshing || acting}
+            onClick={() => void refreshDiscover()}
+          >
+            {refreshing ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+            {refreshing ? 'Refreshing…' : 'Find new moments'}
+          </Button>
         </div>
       ) : (
         <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)] lg:min-h-[36rem]">
