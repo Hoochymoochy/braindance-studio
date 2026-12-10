@@ -232,16 +232,29 @@ export function YoutubeDownloadAuthPanel({
   const cookiesForm = (
     <div className="space-y-3">
       <ol className="list-decimal space-y-1 pl-4 text-[11px] text-[var(--bd-text-muted)]">
-        <li>Open youtube.com and make sure you are signed in.</li>
-        <li>Export cookies with a “cookies.txt” browser extension.</li>
-        <li>Paste or upload the file, then Save &amp; test.</li>
+        <li>
+          Open an <strong className="font-medium text-[var(--bd-text)]">Incognito / Private</strong>{' '}
+          window and sign into YouTube.
+        </li>
+        <li>
+          In that same tab go to{' '}
+          <span className="font-mono text-[10px] text-[var(--bd-text)]">
+            youtube.com/robots.txt
+          </span>
+          .
+        </li>
+        <li>
+          Click the <strong className="font-medium text-[var(--bd-text)]">Get cookies.txt LOCALLY</strong>{' '}
+          extension → export for this site.
+        </li>
+        <li>Close the Incognito window, then paste or Add file here → Save &amp; test.</li>
       </ol>
       {notSignedIn ? (
         <div className="flex gap-2 rounded-sm border border-[var(--bd-warning)]/35 bg-[var(--bd-warning)]/10 px-3 py-2 text-[11px] text-[var(--bd-warning)]">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <p>
-            Current cookies are not signed in. Export again while logged into
-            YouTube.
+            Last upload wasn&apos;t a signed-in session. Use Incognito → robots.txt
+            → Get cookies.txt LOCALLY, then try again.
           </p>
         </div>
       ) : null}
@@ -264,7 +277,7 @@ export function YoutubeDownloadAuthPanel({
           Save &amp; test
         </Button>
         <label className="inline-flex h-8 cursor-pointer items-center rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-3 text-xs font-medium text-[var(--bd-text)] hover:border-[var(--bd-text-faint)]">
-          Upload file
+          Add file
           <input
             type="file"
             accept=".txt,text/plain"
