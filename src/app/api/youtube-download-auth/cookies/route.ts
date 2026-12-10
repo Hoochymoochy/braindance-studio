@@ -56,7 +56,21 @@ export async function POST(req: NextRequest) {
       },
       body: forward,
     });
-    const data = await res.json().catch(() => ({}));
+    const data = (await res.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    // FastAPI uses `detail`; Studio reads `error` / `message` too.
+    if (
+      res.status >= 400 &&
+      typeof data.detail === 'string' &&
+      !data.error &&
+      !data.message
+    ) {
+      data.error = data.detail;
+      data.message = data.detail;
+      data.success = false;
+    }
     return NextResponse.json(data, { status: res.status });
   } catch (err: unknown) {
     return NextResponse.json(

@@ -27,9 +27,15 @@ function withPreviewCacheBust(
 
 function withFriendlyError(c: Record<string, unknown>): Record<string, unknown> {
   const status = String(c.status || '').toLowerCase();
-  const stage = status === 'failed' ? 'preview' : 'export';
   const err = c.error_message;
   if (typeof err !== 'string' || !err.trim()) return c;
+  const lower = err.toLowerCase();
+  // Preview-pipeline failures vs Library export failures both use status=failed.
+  const stage =
+    status === 'failed' &&
+    (lower.includes('preview') || lower.includes('scanning the set'))
+      ? 'preview'
+      : 'export';
   return {
     ...c,
     error_message: friendlyYoutubeDownloadError(err, stage),

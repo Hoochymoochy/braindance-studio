@@ -21,8 +21,9 @@ type QueueItem = {
   id: string;
   clipId: string | null;
   title: string;
-  status: 'ready' | 'processing';
+  status: 'ready' | 'processing' | 'failed';
   candidate: DiscoveryCandidate;
+  error?: string | null;
 };
 
 function clipDownloadHref(clipId: string, variant: string) {
@@ -60,11 +61,25 @@ function isProcessingClip(c: DiscoveryCandidate): boolean {
   return c.status === 'approved' || c.status === 'rendering';
 }
 
+function isFailedClip(c: DiscoveryCandidate): boolean {
+  if (c.status !== 'failed') return false;
+  const err = (c.error_message || '').toLowerCase();
+  // Discover auto-preview failures stay off Library — those were never exported.
+  if (
+    err.includes("couldn't download a preview") ||
+    err.includes('while scanning the set')
+  ) {
+    return false;
+  }
+  return Boolean(err.trim());
+}
+
 export function ClipsLibrary() {
   const auth = useAuth();
   const showInternal = canUseYoutubeImport(auth.user?.email);
   const [ready, setReady] = useState<DiscoveryCandidate[]>([]);
   const [processing, setProcessing] = useState<DiscoveryCandidate[]>([]);
+  const [failed, setFailed] = useState<DiscoveryCandidate[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
@@ -109,6 +124,7 @@ export function ClipsLibrary() {
     if (!showInternal) {
       setReady([]);
       setProcessing([]);
+      setFailed([]);
       setLoading(false);
       setError(null);
       return;
@@ -124,13 +140,15 @@ export function ClipsLibrary() {
         throw new Error(data.error || data.detail || 'Failed to load clips');
       }
       const rows = (data.ready || []) as DiscoveryCandidate[];
-      // Library = exports you started (ready / still rendering). Skip Discover
+      // Library = exports you started (ready / still rendering / failed). Skip Discover
       // preview failures — those moments were never approved or downloaded.
       const nextReady = rows.filter(isReadyClip);
       const nextProcessing = rows.filter(isProcessingClip);
+      const nextFailed = rows.filter(isFailedClip);
 
       setReady(nextReady);
       setProcessing(nextProcessing);
+      setFailed(nextFailed);
       // Quiet polls should not wipe a publish / action error the user is reading.
       if (!opts?.quiet) setError(null);
       setPreviewId((prev) => {
@@ -199,8 +217,16 @@ export function ClipsLibrary() {
       status: 'processing' as const,
       candidate: c,
     }));
-    return [...readyItems, ...processingItems];
-  }, [ready, processing]);
+    const failedItems: QueueItem[] = failed.map((c) => ({
+      id: c.id,
+      clipId: c.clip_id ? String(c.clip_id) : null,
+      title: shortTitle(c),
+      status: 'failed' as const,
+      candidate: c,
+      error: (c.error_message || '').trim() || 'Export failed',
+    }));
+    return [...readyItems, ...processingItems, ...failedItems];
+  }, [ready, processing, failed]);
 
   const selectableReady = useMemo(
     () => queueItems.filter((q) => q.status === 'ready' && q.clipId),
@@ -675,7 +701,8 @@ export function ClipsLibrary() {
                   item.clipId === activeClipId;
                 const canSelect =
                   item.status === 'ready' && Boolean(item.clipId);
-                  const canDelete = item.status === 'ready';
+                  const canDelete =
+                    item.status === 'ready' || item.status === 'failed';
                   const busy = deletingId === item.id;
                 return (
                   <li key={item.id} className="flex items-stretch">
@@ -702,7 +729,17 @@ export function ClipsLibrary() {
                           <span className="truncate text-sm font-medium text-[var(--bd-text)]">
                             {item.title}
                           </span>
+                          {item.status === 'failed' && (
+                            <span className="shrink-0 text-[10px] uppercase tracking-wide text-[var(--bd-danger)]">
+                              Failed
+                            </span>
+                          )}
                         </span>
+                        {item.status === 'failed' && item.error ? (
+                          <span className="mt-1 block line-clamp-2 text-[11px] text-[var(--bd-text-faint)]">
+                            {item.error}
+                          </span>
+                        ) : null}
                       </span>
                     </button>
                     {canDelete && (

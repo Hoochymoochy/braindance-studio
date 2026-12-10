@@ -67,7 +67,7 @@ export function friendlyYoutubeDownloadError(
 
   const lower = raw.toLowerCase();
   const cookiesFix =
-    'Refresh YouTube download cookies on Discover, then retry.';
+    'Reconnect YouTube download auth in Studio (PO tokens and/or cookies), then retry.';
 
   let reason: string;
   if (
@@ -75,7 +75,7 @@ export function friendlyYoutubeDownloadError(
     lower.includes('potoken') ||
     lower.includes('gvs po')
   ) {
-    reason = `YouTube rejected the video download (expired/missing download auth). ${cookiesFix}`;
+    reason = `YouTube rejected the video download (PO token / download auth issue). ${cookiesFix}`;
   } else if (isYoutubeDownloadAuthError(raw)) {
     reason = `YouTube blocked the video download (sign-in / bot check). ${cookiesFix}`;
   } else {

@@ -35,6 +35,7 @@ import type { StudioCommentMoment } from '@/types';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Panel } from '@/components/ui/Panel';
+import { YoutubeDownloadAuthPanel } from '@/components/discover/YoutubeDownloadAuthPanel';
 import { cn } from '@/lib/cn';
 
 type OutcomeMode = 'templates' | 'project';
@@ -598,6 +599,8 @@ export default function StudioPage() {
           or open a clean cut as a project.
         </p>
       </div>
+
+      <YoutubeDownloadAuthPanel variant="status" />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
         <form onSubmit={handleSubmit} className="space-y-4 lg:col-span-7">
