@@ -253,8 +253,9 @@ export function YoutubeDownloadAuthPanel({
         <div className="flex gap-2 rounded-sm border border-[var(--bd-warning)]/35 bg-[var(--bd-warning)]/10 px-3 py-2 text-[11px] text-[var(--bd-warning)]">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <p>
-            Last upload wasn&apos;t a signed-in session. Use Incognito → robots.txt
-            → Get cookies.txt LOCALLY, then try again.
+            Last upload looked signed-out (visitor cookies only). Use Incognito →
+            robots.txt → Get cookies.txt LOCALLY again. Seeing VISITOR_* names is
+            normal — the login cookies are usually the hidden HttpOnly ones.
           </p>
         </div>
       ) : null}
