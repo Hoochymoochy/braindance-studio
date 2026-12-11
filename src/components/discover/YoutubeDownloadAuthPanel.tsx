@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -106,21 +106,33 @@ export function YoutubeDownloadAuthPanel({
   const [localError, setLocalError] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
   const [showReconnect, setShowReconnect] = useState(false);
+  const onAuthOkRef = useRef(onAuthOk);
+  const hadUnhealthyRef = useRef(false);
+
+  useEffect(() => {
+    onAuthOkRef.current = onAuthOk;
+  }, [onAuthOk]);
 
   const applyStatus = useCallback(
-    (data: YoutubeDownloadAuthStatus) => {
+    (data: YoutubeDownloadAuthStatus, notifyIfHealthy = false) => {
       setStatus(data);
       const healthy = data.ok === true && data.needs_signin !== true;
       if (healthy) {
         setLocalError(null);
-        onAuthOk?.();
+        const shouldNotify = notifyIfHealthy || hadUnhealthyRef.current;
+        hadUnhealthyRef.current = false;
+        if (shouldNotify) {
+          onAuthOkRef.current?.();
+        }
+      } else {
+        hadUnhealthyRef.current = true;
       }
     },
-    [onAuthOk]
+    []
   );
 
   const refresh = useCallback(
-    async (probe: boolean) => {
+    async (probe: boolean, notifyIfHealthy = false) => {
       setLocalError(null);
       const res = await fetch(
         `/api/youtube-download-auth${probe ? '?probe=true' : ''}`,
@@ -133,7 +145,7 @@ export function YoutubeDownloadAuthPanel({
       if (!res.ok) {
         throw new Error(data.error || data.detail || 'Failed to check YouTube auth');
       }
-      applyStatus(data);
+      applyStatus(data, notifyIfHealthy);
       return data;
     },
     [applyStatus]
@@ -143,9 +155,10 @@ export function YoutubeDownloadAuthPanel({
     let cancelled = false;
     void (async () => {
       try {
-        await refresh(true);
+        await refresh(true, false);
       } catch (err: unknown) {
         if (!cancelled) {
+          hadUnhealthyRef.current = true;
           setLocalError(err instanceof Error ? err.message : String(err));
         }
       } finally {
@@ -190,7 +203,7 @@ export function YoutubeDownloadAuthPanel({
       if (!res.ok || data.success === false) {
         throw new Error(apiErrorMessage(data));
       }
-      applyStatus(data);
+      applyStatus(data, true);
       setPaste('');
     } catch (err: unknown) {
       setLocalError(err instanceof Error ? err.message : String(err));
@@ -221,7 +234,7 @@ export function YoutubeDownloadAuthPanel({
     setBusy(true);
     setLocalError(null);
     try {
-      await refresh(true);
+      await refresh(true, true);
     } catch (err: unknown) {
       setLocalError(err instanceof Error ? err.message : String(err));
     } finally {

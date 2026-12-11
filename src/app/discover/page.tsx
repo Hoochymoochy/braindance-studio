@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckSquare,
+  ExternalLink,
   Loader2,
   RefreshCw,
   Square,
@@ -114,6 +115,12 @@ export default function DiscoverPage() {
     void load();
     void loadActiveTemplateFlag();
   }, [load, loadActiveTemplateFlag]);
+
+  const handleAuthOk = useCallback(() => {
+    setForceYoutubeAuth(false);
+    setError((prev) => (youtubeAuthErrorFromText(prev) ? null : prev));
+    void load();
+  }, [load]);
 
   const refreshDiscover = useCallback(async () => {
     if (refreshing || acting) return;
@@ -487,11 +494,7 @@ export default function DiscoverPage() {
 
       <YoutubeDownloadAuthPanel
         forceOpen={forceYoutubeAuth || youtubeAuthErrorFromText(error)}
-        onAuthOk={() => {
-          setForceYoutubeAuth(false);
-          if (youtubeAuthErrorFromText(error)) setError(null);
-          void load();
-        }}
+        onAuthOk={handleAuthOk}
       />
 
       {(error || message) && (
@@ -541,14 +544,27 @@ export default function DiscoverPage() {
           <section className="flex min-h-0 flex-col overflow-hidden rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface)]">
             <div className="relative flex min-h-[22rem] flex-1 items-center justify-center bg-[var(--bd-bg)] p-4 sm:p-6">
               {embedSrc ? (
-                <div className="relative mx-auto aspect-[9/16] h-[min(68vh,38rem)] max-w-full overflow-hidden rounded-sm border border-[var(--bd-border)] bg-black">
+                <div className="relative mx-auto aspect-[9/16] w-full max-w-[min(100%,calc(min(68vh,38rem)*9/16))] shrink-0 overflow-hidden rounded-sm border border-[var(--bd-border)] bg-black">
                   <iframe
                     key={`${current?.id}-${current?.start_time}-${current?.end_time}`}
                     src={embedSrc}
                     title="YouTube moment preview"
-                    className="h-full w-full"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    className="absolute inset-0 h-full w-full border-0"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerPolicy="strict-origin-when-cross-origin"
                     allowFullScreen
+                  />
+                </div>
+              ) : current?.preview_url ? (
+                <div className="relative mx-auto aspect-[9/16] w-full max-w-[min(100%,calc(min(68vh,38rem)*9/16))] shrink-0 overflow-hidden rounded-sm border border-[var(--bd-border)] bg-black">
+                  <video
+                    key={current.id}
+                    src={current.preview_url}
+                    className="absolute inset-0 h-full w-full bg-black object-contain"
+                    controls
+                    playsInline
+                    preload="metadata"
+                    aria-label="Moment preview"
                   />
                 </div>
               ) : (
@@ -619,9 +635,22 @@ export default function DiscoverPage() {
                       <p className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
                         {current.caption || current.title || 'Untitled moment'}
                       </p>
-                      <p className="font-mono text-[11px] text-[var(--bd-text-faint)]">
-                        {current.start_time} → {current.end_time}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[var(--bd-text-faint)]">
+                        <span>
+                          {current.start_time} → {current.end_time}
+                        </span>
+                        {current.youtube_url ? (
+                          <a
+                            href={current.youtube_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-sans text-[11px] text-[var(--bd-text-muted)] underline-offset-4 hover:text-[var(--bd-text)] hover:underline"
+                          >
+                            Open on YouTube
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        ) : null}
+                      </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <Button
