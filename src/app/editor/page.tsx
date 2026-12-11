@@ -180,6 +180,7 @@ export default function EditorPage() {
     try {
       const res = await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
         cache: 'no-store',
+        headers: await authHeaders(),
       });
       const data = await res.json();
       if (!res.ok || data.success === false) return;
@@ -200,7 +201,7 @@ export default function EditorPage() {
       try {
         const res = await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             caption_prompt: enabled ? prompt : '',
           }),
@@ -953,14 +954,20 @@ export default function EditorPage() {
       projectHydratedRef.current = true;
       void (async () => {
         let templateName = '';
+        let allowFreshProject = true;
         // Reopen this template's bound project when possible; heal if it was deleted.
         try {
           if (urlTemplateId) {
             const res = await fetch(
               `/api/templates/${encodeURIComponent(urlTemplateId)}`,
-              { cache: 'no-store' }
+              { cache: 'no-store', headers: await authHeaders() }
             );
             const data = await res.json();
+            if (!res.ok || data.success === false) {
+              throw new Error(
+                data.detail || data.error || 'Failed to load template'
+              );
+            }
             const boundId = String(data.template?.project_id || '').trim();
             templateName = String(data.template?.name || '').trim();
             if (boundId) {
@@ -979,13 +986,21 @@ export default function EditorPage() {
               );
               await fetch(`/api/templates/${encodeURIComponent(urlTemplateId)}`, {
                 method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
+                headers: await authHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ project_id: null }),
               }).catch(() => undefined);
             }
           } else {
-            const res = await fetch('/api/templates', { cache: 'no-store' });
+            const res = await fetch('/api/templates', {
+              cache: 'no-store',
+              headers: await authHeaders(),
+            });
             const data = await res.json();
+            if (!res.ok || data.success === false) {
+              throw new Error(
+                data.detail || data.error || 'Failed to load templates'
+              );
+            }
             const boundId = String(data.editor_project_id || '').trim();
             const first = data.templates?.[0];
             const firstId = String(first?.id || '').trim();
@@ -1003,9 +1018,13 @@ export default function EditorPage() {
               setError(null);
             }
           }
-        } catch {
-          // fall through to a fresh template project
+        } catch (err: unknown) {
+          allowFreshProject = false;
+          setError(err instanceof Error ? err.message : String(err));
+          setProjectStatus(null);
+          return;
         }
+        if (!allowFreshProject) return;
         await startNewProject({
           templateMode: true,
           name: templateName || undefined,
@@ -1016,7 +1035,7 @@ export default function EditorPage() {
         if (newId && tid) {
           await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
+            headers: await authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               project_id: newId,
               ...(templateName ? { name: templateName } : {}),
@@ -1035,10 +1054,12 @@ export default function EditorPage() {
           try {
             const res = await fetch(
               `/api/templates/${encodeURIComponent(urlTemplateId)}`,
-              { cache: 'no-store' }
+              { cache: 'no-store', headers: await authHeaders() }
             );
             const data = await res.json();
-            templateName = String(data.template?.name || '').trim();
+            if (res.ok && data.success !== false) {
+              templateName = String(data.template?.name || '').trim();
+            }
           } catch {
             // ignore
           }
@@ -1065,7 +1086,7 @@ export default function EditorPage() {
           templateIdRef.current = urlTemplateId;
           await fetch(`/api/templates/${encodeURIComponent(urlTemplateId)}`, {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
+            headers: await authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ project_id: null }),
           }).catch(() => undefined);
         }
@@ -1078,7 +1099,7 @@ export default function EditorPage() {
         if (newId && tid) {
           await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
+            headers: await authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               project_id: newId,
               ...(templateName ? { name: templateName } : {}),
@@ -2408,7 +2429,7 @@ export default function EditorPage() {
       if (!tid) {
         const created = await fetch('/api/templates', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             name: projectName.trim() || 'Untitled template',
             project_id: boundProjectId,
@@ -2426,7 +2447,7 @@ export default function EditorPage() {
       } else if (boundProjectId) {
         const res = await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             project_id: boundProjectId,
             name: projectName.trim() || undefined,
@@ -2737,6 +2758,7 @@ export default function EditorPage() {
         const res = await fetch(saveUrl, {
           method: 'POST',
           body: form,
+          headers: await authHeaders(),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.success === false) {

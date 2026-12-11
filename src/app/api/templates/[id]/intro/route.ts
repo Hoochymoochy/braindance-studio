@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPosterApiBaseUrl } from '@/lib/config';
+import { ownerForwardHeaders } from '@/lib/posterProxy';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
@@ -20,7 +21,12 @@ export async function GET(
   try {
     const upstream = await fetch(
       `${posterUrl}/api/templates/${encodeURIComponent(id)}/intro`,
-      { cache: 'no-store' }
+      {
+        cache: 'no-store',
+        headers: {
+          ...(await ownerForwardHeaders(req)),
+        },
+      }
     );
     if (!upstream.ok) {
       const data = await upstream.json().catch(() => ({}));
@@ -67,7 +73,13 @@ export async function POST(
     const form = await req.formData();
     const upstream = await fetch(
       `${posterUrl}/api/templates/${encodeURIComponent(id)}/intro`,
-      { method: 'POST', body: form }
+      {
+        method: 'POST',
+        body: form,
+        headers: {
+          ...(await ownerForwardHeaders(req)),
+        },
+      }
     );
     const data = await upstream.json().catch(() => ({}));
     return NextResponse.json(data, { status: upstream.status });
