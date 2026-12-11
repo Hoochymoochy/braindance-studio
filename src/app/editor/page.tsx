@@ -162,6 +162,21 @@ export default function EditorPage() {
   const [aiCaptionOn, setAiCaptionOn] = useState(false);
   const [captionPrompt, setCaptionPrompt] = useState('');
   const [savingCaptionPrompt, setSavingCaptionPrompt] = useState(false);
+  /** Full-screen gate until template meta + timeline + caption prompt are in. */
+  const [templateLoading, setTemplateLoading] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return (
+        (new URLSearchParams(window.location.search).get('mode') || '').toLowerCase() ===
+        'template'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [templateLoadStatus, setTemplateLoadStatus] = useState<string | null>(
+    'Loading template…'
+  );
   const projectIdRef = useRef<string | null>(null);
   const templateIdRef = useRef<string | null>(null);
   const captionPromptRef = useRef('');
@@ -183,13 +198,15 @@ export default function EditorPage() {
         headers: await authHeaders(),
       });
       const data = await res.json();
-      if (!res.ok || data.success === false) return;
+      if (!res.ok || data.success === false) return false;
       const prompt = String(data.template?.caption_prompt || '').trim();
       setCaptionPrompt(prompt);
       captionPromptRef.current = prompt;
       setAiCaptionOn(Boolean(prompt));
+      return true;
     } catch {
       // keep local defaults
+      return false;
     }
   }, []);
 
@@ -952,12 +969,15 @@ export default function EditorPage() {
     if (asTemplate && !openProjectId && !templateBootRef.current) {
       templateBootRef.current = true;
       projectHydratedRef.current = true;
+      setTemplateLoading(true);
+      setTemplateLoadStatus('Loading template…');
       void (async () => {
         let templateName = '';
         let allowFreshProject = true;
         // Reopen this template's bound project when possible; heal if it was deleted.
         try {
           if (urlTemplateId) {
+            setTemplateLoadStatus('Fetching template…');
             const res = await fetch(
               `/api/templates/${encodeURIComponent(urlTemplateId)}`,
               { cache: 'no-store', headers: await authHeaders() }
@@ -970,15 +990,24 @@ export default function EditorPage() {
             }
             const boundId = String(data.template?.project_id || '').trim();
             templateName = String(data.template?.name || '').trim();
+            // Caption prompt can come from this same payload — apply early.
+            const prompt = String(data.template?.caption_prompt || '').trim();
+            setCaptionPrompt(prompt);
+            captionPromptRef.current = prompt;
+            setAiCaptionOn(Boolean(prompt));
             if (boundId) {
+              setTemplateLoadStatus('Loading timeline…');
               const ok = await hydrateProject(boundId);
               if (ok) {
                 // Prefer the template library name over a stale project folder name.
                 if (templateName) setProjectName(templateName);
+                setTemplateLoadStatus('Finishing template…');
+                await loadTemplateCaptionPrompt(urlTemplateId);
                 return;
               }
               // Stale project id (e.g. after a clean-slate wipe) — clear and recreate.
               setError(null);
+              setTemplateLoadStatus('Creating fresh template project…');
               setProjectStatus(
                 templateName
                   ? `“${templateName}” project was deleted — creating a fresh one…`
@@ -991,6 +1020,7 @@ export default function EditorPage() {
               }).catch(() => undefined);
             }
           } else {
+            setTemplateLoadStatus('Fetching templates…');
             const res = await fetch('/api/templates', {
               cache: 'no-store',
               headers: await authHeaders(),
@@ -1010,9 +1040,14 @@ export default function EditorPage() {
               templateIdRef.current = firstId;
             }
             if (boundId) {
+              setTemplateLoadStatus('Loading timeline…');
               const ok = await hydrateProject(boundId);
               if (ok) {
                 if (templateName) setProjectName(templateName);
+                if (firstId) {
+                  setTemplateLoadStatus('Loading caption settings…');
+                  await loadTemplateCaptionPrompt(firstId);
+                }
                 return;
               }
               setError(null);
@@ -1025,6 +1060,7 @@ export default function EditorPage() {
           return;
         }
         if (!allowFreshProject) return;
+        setTemplateLoadStatus('Creating template project…');
         await startNewProject({
           templateMode: true,
           name: templateName || undefined,
@@ -1033,6 +1069,7 @@ export default function EditorPage() {
         const newId = projectIdRef.current;
         const tid = templateIdRef.current || urlTemplateId;
         if (newId && tid) {
+          setTemplateLoadStatus('Binding template…');
           await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
             method: 'PATCH',
             headers: await authHeaders({ 'Content-Type': 'application/json' }),
@@ -1041,73 +1078,107 @@ export default function EditorPage() {
               ...(templateName ? { name: templateName } : {}),
             }),
           }).catch(() => undefined);
+          setTemplateLoadStatus('Loading caption settings…');
+          await loadTemplateCaptionPrompt(tid);
         }
-      })();
+      })().finally(() => {
+        setTemplateLoading(false);
+        setTemplateLoadStatus(null);
+      });
       return;
     }
 
     if (openProjectId) {
       projectHydratedRef.current = true;
+      if (asTemplate) {
+        setTemplateLoading(true);
+        setTemplateLoadStatus('Loading template…');
+      }
       void (async () => {
-        let templateName = '';
-        if (urlTemplateId) {
-          try {
-            const res = await fetch(
-              `/api/templates/${encodeURIComponent(urlTemplateId)}`,
-              { cache: 'no-store', headers: await authHeaders() }
-            );
-            const data = await res.json();
-            if (res.ok && data.success !== false) {
-              templateName = String(data.template?.name || '').trim();
+        try {
+          let templateName = '';
+          if (urlTemplateId) {
+            try {
+              setTemplateLoadStatus('Fetching template…');
+              const res = await fetch(
+                `/api/templates/${encodeURIComponent(urlTemplateId)}`,
+                { cache: 'no-store', headers: await authHeaders() }
+              );
+              const data = await res.json();
+              if (res.ok && data.success !== false) {
+                templateName = String(data.template?.name || '').trim();
+                const prompt = String(data.template?.caption_prompt || '').trim();
+                setCaptionPrompt(prompt);
+                captionPromptRef.current = prompt;
+                setAiCaptionOn(Boolean(prompt));
+              }
+            } catch {
+              // ignore
             }
-          } catch {
-            // ignore
           }
-        }
-        const ok = await hydrateProject(openProjectId);
-        if (ok) {
-          if (
-            ((params.get('mode') || '').toLowerCase() === 'template' ||
-              Boolean(urlTemplateId)) &&
-            templateName
-          ) {
-            setProjectName(templateName);
+          setTemplateLoadStatus('Loading timeline…');
+          const ok = await hydrateProject(openProjectId);
+          if (ok) {
+            if (
+              ((params.get('mode') || '').toLowerCase() === 'template' ||
+                Boolean(urlTemplateId)) &&
+              templateName
+            ) {
+              setProjectName(templateName);
+            }
+            if (asTemplate && urlTemplateId) {
+              setTemplateLoadStatus('Loading caption settings…');
+              await loadTemplateCaptionPrompt(urlTemplateId);
+            }
+            return;
           }
-          return;
-        }
-        const asTpl =
-          (params.get('mode') || '').toLowerCase() === 'template' ||
-          Boolean(urlTemplateId);
-        if (!asTpl) return;
-        setError(null);
-        setTemplateMode(true);
-        if (urlTemplateId) {
-          setTemplateId(urlTemplateId);
-          templateIdRef.current = urlTemplateId;
-          await fetch(`/api/templates/${encodeURIComponent(urlTemplateId)}`, {
-            method: 'PATCH',
-            headers: await authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ project_id: null }),
-          }).catch(() => undefined);
-        }
-        await startNewProject({
-          templateMode: true,
-          name: templateName || undefined,
-        });
-        const newId = projectIdRef.current;
-        const tid = templateIdRef.current || urlTemplateId;
-        if (newId && tid) {
-          await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
-            method: 'PATCH',
-            headers: await authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({
-              project_id: newId,
-              ...(templateName ? { name: templateName } : {}),
-            }),
-          }).catch(() => undefined);
+          const asTpl =
+            (params.get('mode') || '').toLowerCase() === 'template' ||
+            Boolean(urlTemplateId);
+          if (!asTpl) return;
+          setError(null);
+          setTemplateMode(true);
+          setTemplateLoadStatus('Creating fresh template project…');
+          if (urlTemplateId) {
+            setTemplateId(urlTemplateId);
+            templateIdRef.current = urlTemplateId;
+            await fetch(`/api/templates/${encodeURIComponent(urlTemplateId)}`, {
+              method: 'PATCH',
+              headers: await authHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ project_id: null }),
+            }).catch(() => undefined);
+          }
+          await startNewProject({
+            templateMode: true,
+            name: templateName || undefined,
+          });
+          const newId = projectIdRef.current;
+          const tid = templateIdRef.current || urlTemplateId;
+          if (newId && tid) {
+            await fetch(`/api/templates/${encodeURIComponent(tid)}`, {
+              method: 'PATCH',
+              headers: await authHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({
+                project_id: newId,
+                ...(templateName ? { name: templateName } : {}),
+              }),
+            }).catch(() => undefined);
+            await loadTemplateCaptionPrompt(tid);
+          }
+        } finally {
+          if (asTemplate) {
+            setTemplateLoading(false);
+            setTemplateLoadStatus(null);
+          }
         }
       })();
       return;
+    }
+
+    // Not opening a template — clear any URL-init loading gate.
+    if (!asTemplate) {
+      setTemplateLoading(false);
+      setTemplateLoadStatus(null);
     }
 
     const items = [...pending];
@@ -1136,7 +1207,13 @@ export default function EditorPage() {
         window.history.replaceState({}, '', buildWorkspacePath({}));
       }
     });
-  }, [ingestPending, hydrateProject, refreshProjectList, startNewProject]);
+  }, [
+    ingestPending,
+    hydrateProject,
+    loadTemplateCaptionPrompt,
+    refreshProjectList,
+    startNewProject,
+  ]);
 
   const totalDuration = useMemo(() => timelineDuration(clips), [clips]);
   const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
@@ -2898,7 +2975,25 @@ export default function EditorPage() {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-3 p-3 sm:p-4">
+    <div className="relative mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-3 p-3 sm:p-4">
+      {templateMode && templateLoading && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-[var(--bd-bg)]/92 px-6 backdrop-blur-[2px]"
+          role="status"
+          aria-live="polite"
+          aria-busy="true"
+        >
+          <Loader2 className="h-7 w-7 animate-spin text-[var(--bd-accent)]" />
+          <p className="font-[family-name:var(--font-display)] text-sm font-semibold tracking-tight text-[var(--bd-text)]">
+            Loading template
+          </p>
+          <p className="max-w-sm text-center text-xs text-[var(--bd-text-muted)]">
+            {templateLoadStatus ||
+              'Fetching timeline, media, and caption settings…'}
+          </p>
+        </div>
+      )}
+
       {error && (
         <div className="rounded-sm border border-[var(--bd-danger)]/30 bg-[var(--bd-danger-dim)] px-3 py-2 text-xs text-[var(--bd-danger)]">
           {error}
