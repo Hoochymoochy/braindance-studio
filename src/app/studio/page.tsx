@@ -37,7 +37,10 @@ import type { StudioCommentMoment } from '@/types';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Panel } from '@/components/ui/Panel';
-import { YoutubeDownloadAuthPanel } from '@/components/discover/YoutubeDownloadAuthPanel';
+import {
+  YoutubeDownloadAuthPanel,
+  youtubeAuthErrorFromText,
+} from '@/components/discover/YoutubeDownloadAuthPanel';
 import { cn } from '@/lib/cn';
 
 type OutcomeMode = 'templates' | 'project';
@@ -75,6 +78,17 @@ export default function StudioPage() {
   const [processingLibrary, setProcessingLibrary] = useState(false);
   const [pollingIds, setPollingIds] = useState<string[]>([]);
   const [libraryReadyCount, setLibraryReadyCount] = useState(0);
+  const [forceYoutubeAuth, setForceYoutubeAuth] = useState(false);
+
+  const noteDownloadError = useCallback((msg: string) => {
+    setErrorMessage(msg);
+    if (youtubeAuthErrorFromText(msg)) setForceYoutubeAuth(true);
+  }, []);
+
+  const handleAuthOk = useCallback(() => {
+    setForceYoutubeAuth(false);
+    setErrorMessage((prev) => (youtubeAuthErrorFromText(prev) ? null : prev));
+  }, []);
 
   useEffect(() => {
     try {
@@ -190,7 +204,7 @@ export default function StudioPage() {
               data.candidate?.error_message ||
               data.error ||
               'Render failed — check Templates and try again.';
-            setErrorMessage(String(err).slice(0, 400));
+            noteDownloadError(String(err).slice(0, 400));
             continue;
           }
           still.push(id);
@@ -216,7 +230,7 @@ export default function StudioPage() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [pollingIds]);
+  }, [pollingIds, noteDownloadError]);
 
   const handleScanComments = async () => {
     setErrorMessage(null);
@@ -410,7 +424,7 @@ export default function StudioPage() {
       setSuccessMessage(`${base}${catalogNote}`);
       setSelectedRanks(new Set());
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      noteDownloadError(err instanceof Error ? err.message : String(err));
     } finally {
       setProcessingLibrary(false);
     }
@@ -534,7 +548,7 @@ export default function StudioPage() {
             detail = (useful || detail).replace(/^RuntimeError:\s*/, '');
           }
           setRenderPhase('failed');
-          setErrorMessage(`Render failed: ${detail.slice(0, 400)}`);
+          noteDownloadError(`Render failed: ${detail.slice(0, 400)}`);
           setSuccessMessage(null);
           return;
         }
@@ -557,7 +571,7 @@ export default function StudioPage() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [renderClipId, renderPhase]);
+  }, [renderClipId, renderPhase, noteDownloadError]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -638,7 +652,7 @@ export default function StudioPage() {
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      setErrorMessage(msg);
+      noteDownloadError(msg);
       setRenderPhase('failed');
     } finally {
       setSubmitting(false);
@@ -667,7 +681,13 @@ export default function StudioPage() {
         </p>
       </div>
 
-      <YoutubeDownloadAuthPanel variant="status" />
+      <YoutubeDownloadAuthPanel
+        forceOpen={
+          forceYoutubeAuth ||
+          (Boolean(errorMessage) && youtubeAuthErrorFromText(errorMessage))
+        }
+        onAuthOk={handleAuthOk}
+      />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
         <form onSubmit={handleSubmit} className="space-y-4 lg:col-span-7">
