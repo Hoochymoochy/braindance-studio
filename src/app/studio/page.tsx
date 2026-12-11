@@ -24,7 +24,9 @@ import {
   extractYoutubeId,
   youtubeEmbedUrl,
 } from '@/lib/config';
+import { useAuth } from '@/lib/auth';
 import { authHeaders } from '@/lib/authHeaders';
+import { canUseYoutubeImport } from '@/lib/internalAccess';
 import { createProject } from '@/lib/projects';
 import {
   STUDIO_AUTO_TAGS,
@@ -40,12 +42,17 @@ import { cn } from '@/lib/cn';
 
 type OutcomeMode = 'templates' | 'project';
 
+const CATALOG_TOGGLE_KEY = 'bd.studio.addToBraindanceCatalog';
+
 export default function StudioPage() {
   const router = useRouter();
+  const auth = useAuth();
+  const showCatalogToggle = canUseYoutubeImport(auth.user?.email);
   const [url, setUrl] = useState('');
   const [start, setStart] = useState('00:00:00');
   const [end, setEnd] = useState('00:00:30');
   const [outcomeMode, setOutcomeMode] = useState<OutcomeMode>('templates');
+  const [addToCatalog, setAddToCatalog] = useState(true);
 
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -68,6 +75,25 @@ export default function StudioPage() {
   const [processingLibrary, setProcessingLibrary] = useState(false);
   const [pollingIds, setPollingIds] = useState<string[]>([]);
   const [libraryReadyCount, setLibraryReadyCount] = useState(0);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(CATALOG_TOGGLE_KEY);
+      if (raw === '0' || raw === 'false') setAddToCatalog(false);
+      else if (raw === '1' || raw === 'true') setAddToCatalog(true);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!showCatalogToggle) return;
+    try {
+      localStorage.setItem(CATALOG_TOGGLE_KEY, addToCatalog ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [addToCatalog, showCatalogToggle]);
 
   const startSec = parseTimeToSeconds(start);
   const endSec = parseTimeToSeconds(end);
@@ -296,6 +322,31 @@ export default function StudioPage() {
     ];
   };
 
+  /** Soft-fail: never blocks Studio import if catalog add fails. */
+  const maybeAddSetToCatalog = async (
+    videoUrl: string
+  ): Promise<string | null> => {
+    if (!showCatalogToggle || !addToCatalog || !videoUrl.trim()) return null;
+    try {
+      const res = await fetch('/api/braindance/dj-sets/add', {
+        method: 'POST',
+        headers: await authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ video_link: videoUrl.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        return (
+          data.error ||
+          data.detail ||
+          `Catalog add failed (HTTP ${res.status})`
+        );
+      }
+      return null;
+    } catch (err: unknown) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  };
+
   const handleProcessToLibrary = async () => {
     setErrorMessage(null);
     setSuccessMessage(null);
@@ -326,6 +377,8 @@ export default function StudioPage() {
 
     setProcessingLibrary(true);
     try {
+      const catalogErr = await maybeAddSetToCatalog(url.trim());
+
       const res = await fetch('/api/studio/process-to-library', {
         method: 'POST',
         headers: await authHeaders({ 'Content-Type': 'application/json' }),
@@ -346,10 +399,15 @@ export default function StudioPage() {
       if (ids.length) {
         setPollingIds((prev) => Array.from(new Set([...prev, ...ids])));
       }
-      setSuccessMessage(
+      const base =
         data.message ||
-          `Processing ${ids.length || momentsPayload.length} moment(s) — watch Library for results.`
-      );
+        `Processing ${ids.length || momentsPayload.length} moment(s) — watch Library for results.`;
+      const catalogNote = showCatalogToggle && addToCatalog
+        ? catalogErr
+          ? ` Catalog add failed: ${String(catalogErr).slice(0, 120)}`
+          : ' Added to Braindance catalog.'
+        : '';
+      setSuccessMessage(`${base}${catalogNote}`);
       setSelectedRanks(new Set());
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -526,6 +584,13 @@ export default function StudioPage() {
     setSubmitting(true);
 
     try {
+      const catalogErr = await maybeAddSetToCatalog(url.trim());
+      const catalogNote = showCatalogToggle && addToCatalog
+        ? catalogErr
+          ? ` Catalog add failed: ${String(catalogErr).slice(0, 120)}`
+          : ' Added to Braindance catalog.'
+        : '';
+
       const payload = {
         url: url.trim(),
         start: start.trim(),
@@ -557,11 +622,13 @@ export default function StudioPage() {
         setRenderPhase('ready');
         setDownloadUrl(`/api/clips/${clipId}/download`);
         setSuccessMessage(
-          'Clip ready — download the MP4, or open it as a project folder (saves description + media).'
+          `Clip ready — download the MP4, or open it as a project folder (saves description + media).${catalogNote}`
         );
       } else if (data.render_status === 'rendering') {
         setRenderPhase('rendering');
-        setSuccessMessage('Rendering a clean clip (no text overlay)…');
+        setSuccessMessage(
+          `Rendering a clean clip (no text overlay)…${catalogNote}`
+        );
       } else {
         setRenderPhase('failed');
         setErrorMessage(
@@ -698,6 +765,27 @@ export default function StudioPage() {
                 </div>
               )}
             </div>
+
+            {showCatalogToggle && (
+              <label className="flex cursor-pointer items-start gap-3 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-bg)] px-3 py-2.5">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 accent-[var(--bd-accent)]"
+                  checked={addToCatalog}
+                  onChange={(e) => setAddToCatalog(e.target.checked)}
+                  disabled={busy}
+                />
+                <span className="min-w-0">
+                  <span className="block text-xs font-medium text-[var(--bd-text)]">
+                    Add set to Braindance catalog
+                  </span>
+                  <span className="mt-0.5 block text-[11px] leading-relaxed text-[var(--bd-text-faint)]">
+                    Posts this URL to the DJ-set catalog so Discover can find it
+                    later — no separate add step.
+                  </span>
+                </span>
+              </label>
+            )}
 
             <Button
               type="button"
