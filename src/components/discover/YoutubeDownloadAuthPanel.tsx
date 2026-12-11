@@ -151,7 +151,13 @@ export function YoutubeDownloadAuthPanel({
     [applyStatus]
   );
 
+  // Alert (Discover): only check auth after a real download failure forces the panel open.
+  // Status (Studio): check on mount so the always-visible status row can show Connected.
   useEffect(() => {
+    if (variant === 'alert' && !forceOpen) {
+      setChecked(true);
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
@@ -168,15 +174,19 @@ export function YoutubeDownloadAuthPanel({
     return () => {
       cancelled = true;
     };
-  }, [refresh]);
+  }, [refresh, variant, forceOpen]);
 
-  const needsSignin =
-    forceOpen ||
+  const probeNeedsSignin =
     Boolean(status?.needs_signin) ||
     status?.ok === false ||
     isAuthFailureText(status?.message) ||
     isAuthFailureText(status?.probe?.error) ||
     Boolean(localError);
+
+  // Alert: only after parent reports a download failure (forceOpen).
+  // Status: reflect live probe so Studio can show Connected / Fix sign-in.
+  const needsSignin =
+    variant === 'alert' ? forceOpen || Boolean(localError) : forceOpen || probeNeedsSignin;
 
   const healthy = checked && !needsSignin && status?.ok === true;
   const tip = friendlyAuthMessage(status, localError);

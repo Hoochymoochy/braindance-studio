@@ -105,7 +105,6 @@ export default function DiscoverPage() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
-      if (youtubeAuthErrorFromText(msg)) setForceYoutubeAuth(true);
     } finally {
       setLoading(false);
     }
@@ -493,7 +492,10 @@ export default function DiscoverPage() {
       </div>
 
       <YoutubeDownloadAuthPanel
-        forceOpen={forceYoutubeAuth || youtubeAuthErrorFromText(error)}
+        forceOpen={
+          forceYoutubeAuth ||
+          (Boolean(error) && youtubeAuthErrorFromText(error))
+        }
         onAuthOk={handleAuthOk}
       />
 
@@ -521,8 +523,8 @@ export default function DiscoverPage() {
             No moments to review
           </p>
           <p className="mt-2 max-w-sm text-sm text-[var(--bd-text-muted)]">
-            If YouTube asked you to sign in, reconnect download auth above (or in
-            Studio). Otherwise hit Find new moments to pull fresh sets.
+            Hit Find new moments to pull fresh sets. If a download fails, you can
+            reconnect YouTube download auth here.
           </p>
           <Button
             variant="primary"
