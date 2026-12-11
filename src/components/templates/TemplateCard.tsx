@@ -1,7 +1,8 @@
 'use client';
 
+import { useState } from 'react';
 import Link from 'next/link';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Trash2 } from 'lucide-react';
 import { buildWorkspacePath } from '@/lib/editorRoutes';
 import { cn } from '@/lib/cn';
 
@@ -45,9 +46,16 @@ type Props = {
   template: TemplateCardMeta;
   acting?: boolean;
   onToggleActive?: (template: TemplateCardMeta) => void;
+  onDelete?: (template: TemplateCardMeta) => void;
 };
 
-export function TemplateCard({ template, acting, onToggleActive }: Props) {
+export function TemplateCard({
+  template,
+  acting,
+  onToggleActive,
+  onDelete,
+}: Props) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const updated = formatUpdated(template.updated_at || template.created_at);
   const statusLabel = template.ready
     ? template.has_bumper
@@ -96,7 +104,10 @@ export function TemplateCard({ template, acting, onToggleActive }: Props) {
             <button
               type="button"
               disabled={acting}
-              onClick={() => onToggleActive(template)}
+              onClick={() => {
+                setConfirmDelete(false);
+                onToggleActive(template);
+              }}
               title={
                 template.ready
                   ? template.active
@@ -122,15 +133,57 @@ export function TemplateCard({ template, acting, onToggleActive }: Props) {
             </button>
           )}
         </div>
-        <p className="flex items-center gap-2 text-[11px] text-[var(--bd-text-faint)]">
-          <span>{statusLabel}</span>
-          {updated && (
-            <>
-              <span aria-hidden>·</span>
-              <span>{updated}</span>
-            </>
-          )}
-        </p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="flex min-w-0 items-center gap-2 text-[11px] text-[var(--bd-text-faint)]">
+            <span>{statusLabel}</span>
+            {updated && (
+              <>
+                <span aria-hidden>·</span>
+                <span>{updated}</span>
+              </>
+            )}
+          </p>
+          {onDelete &&
+            (confirmDelete ? (
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={acting}
+                  onClick={() => {
+                    setConfirmDelete(false);
+                    onDelete(template);
+                  }}
+                  className="text-[10px] font-semibold uppercase tracking-wider text-[var(--bd-danger)] transition hover:opacity-80 disabled:opacity-60"
+                >
+                  {acting ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    'Delete'
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={acting}
+                  onClick={() => setConfirmDelete(false)}
+                  className="text-[10px] font-medium uppercase tracking-wider text-[var(--bd-text-faint)] transition hover:text-[var(--bd-text-muted)] disabled:opacity-60"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={acting}
+                onClick={() => setConfirmDelete(true)}
+                title="Delete template"
+                aria-label={`Delete ${template.name || 'template'}`}
+                className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium uppercase tracking-wider text-[var(--bd-text-faint)] transition hover:text-[var(--bd-danger)] disabled:opacity-60"
+              >
+                <Trash2 className="h-3 w-3" />
+                Delete
+              </button>
+            ))}
+        </div>
       </div>
     </div>
   );

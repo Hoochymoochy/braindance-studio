@@ -94,6 +94,28 @@ export function TemplatesGallery() {
     }
   };
 
+  const onDelete = async (t: TemplateCardMeta) => {
+    setActingId(t.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/templates/${encodeURIComponent(t.id)}`, {
+        method: 'DELETE',
+        headers: await authHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        throw new Error(
+          data.error || data.detail || 'Failed to delete template'
+        );
+      }
+      setTemplates((prev) => prev.filter((row) => row.id !== t.id));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActingId(null);
+    }
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-4 py-8 sm:px-6 sm:py-10">
       <div className="mb-8 flex flex-col gap-4 sm:mb-10 sm:flex-row sm:items-end sm:justify-between">
@@ -146,6 +168,7 @@ export function TemplatesGallery() {
                 template={t}
                 acting={actingId === t.id}
                 onToggleActive={(row) => void toggleActive(row)}
+                onDelete={(row) => void onDelete(row)}
               />
             </li>
           ))}
