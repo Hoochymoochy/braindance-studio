@@ -87,6 +87,13 @@ function friendlyAuthMessage(
   return first.length > 160 ? `${first.slice(0, 157)}…` : first;
 }
 
+type SaveResult = {
+  code: 'COOKIES_SAVED' | 'COOKIES_SAVED_TEST_FAILED' | 'COOKIES_SAVE_FAILED';
+  tone: 'success' | 'warning' | 'error';
+  httpStatus?: number;
+  text: string;
+};
+
 type Props = {
   forceOpen?: boolean;
   variant?: 'alert' | 'status';
@@ -106,6 +113,7 @@ export function YoutubeDownloadAuthPanel({
   const [localError, setLocalError] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
   const [showReconnect, setShowReconnect] = useState(false);
+  const [saveResult, setSaveResult] = useState<SaveResult | null>(null);
   const onAuthOkRef = useRef(onAuthOk);
   const hadUnhealthyRef = useRef(false);
 
@@ -203,20 +211,50 @@ export function YoutubeDownloadAuthPanel({
   const saveCookies = async (payload: FormData) => {
     setBusy(true);
     setLocalError(null);
+    setSaveResult(null);
+    let httpStatus: number | undefined;
     try {
       const res = await fetch('/api/youtube-download-auth/cookies', {
         method: 'POST',
         headers: await authHeaders(),
         body: payload,
       });
+      httpStatus = res.status;
       const data = (await res.json().catch(() => ({}))) as YoutubeDownloadAuthStatus;
       if (!res.ok || data.success === false) {
         throw new Error(apiErrorMessage(data));
       }
+      const verified = data.ok === true && data.needs_signin !== true;
+      setSaveResult(
+        verified
+          ? {
+              code: 'COOKIES_SAVED',
+              tone: 'success',
+              httpStatus,
+              text: `Cookies saved to backend and YouTube sign-in verified${
+                data.probe?.title ? ` (${data.probe.title})` : ''
+              }.`,
+            }
+          : {
+              code: 'COOKIES_SAVED_TEST_FAILED',
+              tone: 'warning',
+              httpStatus,
+              text: `Cookies saved to backend, but the YouTube test failed: ${
+                friendlyAuthMessage(data, null) || 'unknown reason'
+              }`,
+            }
+      );
       applyStatus(data, true);
       setPaste('');
     } catch (err: unknown) {
-      setLocalError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setSaveResult({
+        code: 'COOKIES_SAVE_FAILED',
+        tone: 'error',
+        httpStatus,
+        text: `Failed to save cookies${httpStatus ? ` (HTTP ${httpStatus})` : ''}: ${msg}`,
+      });
+      setLocalError(msg);
     } finally {
       setBusy(false);
     }
@@ -252,6 +290,38 @@ export function YoutubeDownloadAuthPanel({
     }
   };
 
+  const saveBanner = busy ? (
+    <div className="flex items-center gap-2 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-surface-2)] px-3 py-2 text-[11px] text-[var(--bd-text-muted)]">
+      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      Saving cookies and testing YouTube…
+    </div>
+  ) : saveResult ? (
+    <div
+      role="status"
+      className={cn(
+        'flex gap-2 rounded-sm border px-3 py-2 text-[11px]',
+        saveResult.tone === 'success' &&
+          'border-[var(--bd-accent-border)] bg-[var(--bd-accent)]/10 text-[var(--bd-accent)]',
+        saveResult.tone === 'warning' &&
+          'border-[var(--bd-warning)]/35 bg-[var(--bd-warning)]/10 text-[var(--bd-warning)]',
+        saveResult.tone === 'error' &&
+          'border-[var(--bd-danger)]/30 bg-[var(--bd-danger-dim)] text-[var(--bd-danger)]'
+      )}
+    >
+      {saveResult.tone === 'success' ? (
+        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      ) : (
+        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      )}
+      <p>
+        <span className="font-mono font-semibold">{saveResult.code}</span>
+        {saveResult.httpStatus ? ` · HTTP ${saveResult.httpStatus}` : ''}
+        <br />
+        {saveResult.text}
+      </p>
+    </div>
+  ) : null;
+
   const cookiesForm = (
     <div className="space-y-3">
       <ol className="list-decimal space-y-1 pl-4 text-[11px] text-[var(--bd-text-muted)]">
@@ -272,6 +342,7 @@ export function YoutubeDownloadAuthPanel({
         </li>
         <li>Close the Incognito window, then paste or Add file here → Save &amp; test.</li>
       </ol>
+      {saveBanner}
       {notSignedIn ? (
         <div className="flex gap-2 rounded-sm border border-[var(--bd-warning)]/35 bg-[var(--bd-warning)]/10 px-3 py-2 text-[11px] text-[var(--bd-warning)]">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -319,6 +390,20 @@ export function YoutubeDownloadAuthPanel({
   );
 
   if (variant === 'alert') {
+    if (saveResult?.code === 'COOKIES_SAVED') {
+      return (
+        <section className={cn('mb-6 space-y-2', className)}>
+          {saveBanner}
+          <button
+            type="button"
+            className="text-[11px] text-[var(--bd-text-faint)] underline-offset-4 hover:underline"
+            onClick={() => setSaveResult(null)}
+          >
+            Dismiss
+          </button>
+        </section>
+      );
+    }
     if (!checked || !needsSignin) {
       return null;
     }
