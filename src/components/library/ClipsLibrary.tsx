@@ -9,6 +9,11 @@ import { authHeaders } from '@/lib/authHeaders';
 import { canUseYoutubeImport } from '@/lib/internalAccess';
 import { Button } from '@/components/ui/Button';
 import { cn } from '@/lib/cn';
+import {
+  PostCopyDialog,
+  type PostCopy,
+  type PostPlatform,
+} from '@/components/publish/PostCopyDialog';
 
 type VariantOption = {
   key: string;
@@ -93,6 +98,7 @@ export function ClipsLibrary() {
     null
   );
   const [publishNote, setPublishNote] = useState<string | null>(null);
+  const [postDialog, setPostDialog] = useState<PostPlatform | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const loadConnections = useCallback(async () => {
@@ -250,112 +256,98 @@ export function ClipsLibrary() {
     [ready]
   );
 
-  const publishToTikTok = useCallback(async () => {
-    if (!activeClipId || !previewClip) return;
-    if (!tiktokConnected) {
-      setPublishNote('Connect TikTok in Settings first.');
-      return;
-    }
-    const caption =
-      (previewClip.caption || previewClip.title || '').trim() || 'Braindance clip';
-    const ok = window.confirm(
-      `Post this clip to TikTok${tiktokName ? ` (@${tiktokName})` : ''}?\n\n` +
-        `Caption: ${caption.slice(0, 120)}${caption.length > 120 ? '…' : ''}\n\n` +
-        `Sandbox / unaudited apps usually post as private until TikTok audits Content Posting.`
-    );
-    if (!ok) return;
+  const openPostDialog = useCallback(
+    (platform: PostPlatform) => {
+      if (!activeClipId || !previewClip) return;
+      if (platform === 'tiktok' && !tiktokConnected) {
+        setPublishNote('Connect TikTok in Settings first.');
+        return;
+      }
+      if (platform === 'youtube' && !youtubeConnected) {
+        setPublishNote('Connect YouTube in Settings first.');
+        return;
+      }
+      setPublishNote(null);
+      setError(null);
+      setPostDialog(platform);
+    },
+    [activeClipId, previewClip, tiktokConnected, youtubeConnected]
+  );
 
-    setPublishing('tiktok');
-    setPublishNote(null);
-    setError(null);
-    try {
-      const res = await fetch('/api/tiktok/publish', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(await authHeaders()),
-        },
-        body: JSON.stringify({
+  const confirmPost = useCallback(
+    async (platform: PostPlatform, copy: PostCopy) => {
+      if (!activeClipId) return;
+      setPublishing(platform);
+      setPublishNote(null);
+      setError(null);
+      try {
+        const common = {
           clip_id: activeClipId,
           variant: activeVariant?.key || 'intro',
-          caption,
-          privacy: 'private',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.success === false) {
-        throw new Error(data.error || data.detail || 'TikTok publish failed');
+          hashtags: copy.hashtags,
+        };
+        const res = await fetch(
+          platform === 'youtube' ? '/api/youtube/publish' : '/api/tiktok/publish',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(await authHeaders()),
+            },
+            body: JSON.stringify(
+              platform === 'youtube'
+                ? {
+                    ...common,
+                    title: copy.title,
+                    description: copy.description,
+                    privacy: 'public',
+                  }
+                : { ...common, caption: copy.caption, privacy: 'private' }
+            ),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.success === false) {
+          throw new Error(
+            data.error ||
+              data.detail ||
+              (platform === 'youtube'
+                ? 'YouTube publish failed'
+                : 'TikTok publish failed')
+          );
+        }
+        setPostDialog(null);
+        if (platform === 'youtube') {
+          setPublishNote(
+            data.url
+              ? `Posted to YouTube: ${data.url}`
+              : `Posted to YouTube (${data.privacy_status || 'ok'}).`
+          );
+        } else {
+          const privacy = data.privacy_level || 'SELF_ONLY';
+          setPublishNote(
+            data.note ||
+              `Posted to TikTok (${privacy}). publish_id: ${data.publish_id || 'ok'}`
+          );
+        }
+      } catch (err: unknown) {
+        // Keep the dialog open so edits aren't lost; it shows this error.
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setPublishing(null);
       }
-      const privacy = data.privacy_level || 'SELF_ONLY';
-      setPublishNote(
-        data.note ||
-          `Posted to TikTok (${privacy}). publish_id: ${data.publish_id || 'ok'}`
-      );
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPublishing(null);
-    }
-  }, [
-    activeClipId,
-    activeVariant?.key,
-    previewClip,
-    tiktokConnected,
-    tiktokName,
-  ]);
+    },
+    [activeClipId, activeVariant?.key]
+  );
 
-  const publishToYouTube = useCallback(async () => {
-    if (!activeClipId || !previewClip) return;
-    if (!youtubeConnected) {
-      setPublishNote('Connect YouTube in Settings first.');
-      return;
-    }
-    const caption =
-      (previewClip.caption || previewClip.title || '').trim() || 'Braindance clip';
-    const ok = window.confirm(
-      `Post this clip to YouTube Shorts${youtubeName ? ` (${youtubeName})` : ''}?\n\n` +
-        `Title: ${caption.slice(0, 100)}${caption.length > 100 ? '…' : ''}`
-    );
-    if (!ok) return;
-
-    setPublishing('youtube');
-    setPublishNote(null);
-    setError(null);
-    try {
-      const res = await fetch('/api/youtube/publish', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(await authHeaders()),
-        },
-        body: JSON.stringify({
-          clip_id: activeClipId,
-          variant: activeVariant?.key || 'intro',
-          caption,
-          privacy: 'public',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.success === false) {
-        throw new Error(data.error || data.detail || 'YouTube publish failed');
-      }
-      setPublishNote(
-        data.url
-          ? `Posted to YouTube: ${data.url}`
-          : `Posted to YouTube (${data.privacy_status || 'ok'}).`
-      );
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPublishing(null);
-    }
-  }, [
-    activeClipId,
-    activeVariant?.key,
-    previewClip,
-    youtubeConnected,
-    youtubeName,
-  ]);
+  const postComments = useMemo(
+    () =>
+      (previewClip?.source_comments || [])
+        .map((c) => String(c?.text || '').trim())
+        .filter(Boolean)
+        .slice(0, 5),
+    [previewClip]
+  );
 
   const deleteExport = useCallback(
     async (candidateId: string, title: string) => {
@@ -585,7 +577,7 @@ export function ClipsLibrary() {
                         className="w-full sm:w-auto gap-2"
                         disabled={publishing !== null || !downloadHref}
                         title={`Post to TikTok${tiktokName ? ` (${tiktokName})` : ''}`}
-                        onClick={() => void publishToTikTok()}
+                        onClick={() => openPostDialog('tiktok')}
                       >
                         {publishing === 'tiktok' ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
@@ -615,7 +607,7 @@ export function ClipsLibrary() {
                         className="w-full sm:w-auto gap-2"
                         disabled={publishing !== null || !downloadHref}
                         title={`Post to YouTube${youtubeName ? ` (${youtubeName})` : ''}`}
-                        onClick={() => void publishToYouTube()}
+                        onClick={() => openPostDialog('youtube')}
                       >
                         {publishing === 'youtube' ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
@@ -773,6 +765,29 @@ export function ClipsLibrary() {
         </div>
       )}
 
+      {postDialog && (
+        <PostCopyDialog
+          open
+          platform={postDialog}
+          accountName={
+            postDialog === 'youtube'
+              ? youtubeName
+              : tiktokName
+                ? `@${tiktokName}`
+                : null
+          }
+          hook={(previewClip?.caption || '').trim()}
+          setTitle={(previewClip?.title || '').trim()}
+          comments={postComments}
+          busy={publishing === postDialog}
+          error={error}
+          onClose={() => {
+            if (publishing) return;
+            setPostDialog(null);
+          }}
+          onConfirm={(copy) => confirmPost(postDialog, copy)}
+        />
+      )}
     </div>
   );
 }

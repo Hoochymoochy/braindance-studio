@@ -56,6 +56,44 @@ function asCommentRows(raw: unknown, fallbackText?: string): Array<{ text: strin
   return out;
 }
 
+function youtubeVideoId(rawUrl: string): string | null {
+  const m =
+    rawUrl.match(/[?&]v=([\w-]{11})/) ||
+    rawUrl.match(/youtu\.be\/([\w-]{11})/) ||
+    rawUrl.match(/\/(?:shorts|embed|live)\/([\w-]{11})/);
+  return m ? m[1] : null;
+}
+
+function toSeconds(value: unknown): number | null {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  if (/^\d+(\.\d+)?$/.test(text)) return Number(text);
+  const parts = text.split(':').map(Number);
+  if (parts.some((n) => Number.isNaN(n))) return null;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
+/** Same rule as backend discovery.candidates.moments_match. */
+function momentsMatch(
+  aStart: unknown,
+  aEnd: unknown,
+  bStart: unknown,
+  bEnd: unknown
+): boolean {
+  const as = toSeconds(aStart);
+  const bs = toSeconds(bStart);
+  if (as === null || bs === null) return false;
+  let ae = toSeconds(aEnd);
+  let be = toSeconds(bEnd);
+  if (ae === null || ae <= as) ae = as + 30;
+  if (be === null || be <= bs) be = bs + 30;
+  if (Math.abs(as - bs) <= 5) return true;
+  const overlap = Math.min(ae, be) - Math.max(as, bs);
+  if (overlap <= 0) return false;
+  const shorter = Math.min(ae - as, be - bs);
+  return shorter > 0 && overlap >= shorter * 0.5;
+}
+
 async function hasActiveReadyTemplate(
   posterUrl: string,
   req: NextRequest
@@ -254,7 +292,53 @@ async function processViaExistingApis(
   let processed = 0;
   let templateGateError: string | null = null;
 
+  const videoId = youtubeVideoId(url);
+  let duplicates = 0;
+
   for (const moment of moments) {
+    // One moment = one candidate: reuse the Discover row, skip anything already
+    // rendering / in Library.
+    let reuse: Record<string, unknown> | null = null;
+    if (videoId) {
+      const { data: existing } = await supabase
+        .from('discovery_candidates')
+        .select('*')
+        .ilike('youtube_url', `%${videoId}%`)
+        .in('status', ['awaiting_review', 'approved', 'rendering', 'queued'])
+        .order('created_at', { ascending: false })
+        .limit(200);
+      const matches = (existing || []).filter((r: Record<string, unknown>) =>
+        momentsMatch(moment.start, moment.end, r.start_time, r.end_time)
+      );
+      const inLibrary = matches.find((r: Record<string, unknown>) =>
+        ['approved', 'rendering', 'queued'].includes(String(r.status))
+      );
+      if (inLibrary) {
+        duplicates += 1;
+        created.push(inLibrary);
+        continue;
+      }
+      reuse =
+        matches.find((r: Record<string, unknown>) => r.status === 'awaiting_review') ||
+        null;
+    }
+    if (reuse) {
+      const reuseId = String(reuse.id || '');
+      if (process && reuseId) {
+        const approved = await approveOnPoster(posterUrl, req, reuseId);
+        if (approved.ok) {
+          processed += 1;
+          created.push(approved.candidate || reuse);
+        } else {
+          failures.push(approved.error || `Failed to approve ${reuseId}`);
+          created.push(reuse);
+        }
+      } else {
+        created.push(reuse);
+      }
+      continue;
+    }
+
     let caption = moment.caption;
     if (generateCaptionFlag && !caption) {
       const extras = moment.comments
@@ -328,7 +412,9 @@ async function processViaExistingApis(
   const message =
     process && processed
       ? `Processing ${processed} moment${processed === 1 ? '' : 's'} with active templates — watch Library for final results.`
-      : n
+      : duplicates && n <= duplicates && !failures.length
+        ? 'Already rendering or in Library — nothing new to process.'
+        : n
         ? `Queued ${n} moment${n === 1 ? '' : 's'} for review in Discover.`
         : 'Nothing created.';
 
@@ -336,6 +422,7 @@ async function processViaExistingApis(
     success: true,
     candidates: created,
     processed,
+    duplicates,
     failures,
     message,
   });

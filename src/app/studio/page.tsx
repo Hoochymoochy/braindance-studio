@@ -1,23 +1,21 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  CheckSquare,
+  ChevronDown,
   Clock,
   Video,
   Download,
   AlertCircle,
   CheckCircle2,
-  MessageSquare,
-  Flame,
   Loader2,
   Search,
   FolderPlus,
   LayoutTemplate,
   Library,
-  Square,
+  ThumbsUp,
 } from 'lucide-react';
 import {
   parseTimeToSeconds,
@@ -45,7 +43,22 @@ import { cn } from '@/lib/cn';
 
 type OutcomeMode = 'templates' | 'project';
 
-const CATALOG_TOGGLE_KEY = 'bd.studio.addToBraindanceCatalog';
+type CatalogVideo = {
+  video_id?: string;
+  title?: string;
+  channel?: string;
+  url?: string;
+  thumbnail?: string;
+};
+
+type CatalogStatus = {
+  state: 'idle' | 'adding' | 'ok' | 'error';
+  /** Braindance response `status` (e.g. "added"). */
+  result?: string;
+  video?: CatalogVideo;
+  storedTotal?: number;
+  message?: string;
+};
 
 export default function StudioPage() {
   const router = useRouter();
@@ -55,7 +68,6 @@ export default function StudioPage() {
   const [start, setStart] = useState('00:00:00');
   const [end, setEnd] = useState('00:00:30');
   const [outcomeMode, setOutcomeMode] = useState<OutcomeMode>('templates');
-  const [addToCatalog, setAddToCatalog] = useState(true);
 
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -79,10 +91,10 @@ export default function StudioPage() {
   const [pollingIds, setPollingIds] = useState<string[]>([]);
   const [libraryReadyCount, setLibraryReadyCount] = useState(0);
   const [forceYoutubeAuth, setForceYoutubeAuth] = useState(false);
-  const [catalogStatus, setCatalogStatus] = useState<{
-    state: 'idle' | 'adding' | 'ok' | 'error';
-    message?: string;
-  }>({ state: 'idle' });
+  const [catalogStatus, setCatalogStatus] = useState<CatalogStatus>({
+    state: 'idle',
+  });
+  const [showManualWindow, setShowManualWindow] = useState(false);
 
   const noteDownloadError = useCallback((msg: string) => {
     setErrorMessage(msg);
@@ -94,24 +106,10 @@ export default function StudioPage() {
     setErrorMessage((prev) => (youtubeAuthErrorFromText(prev) ? null : prev));
   }, []);
 
+  // A previous result belongs to the previous URL — clear it when the URL changes.
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(CATALOG_TOGGLE_KEY);
-      if (raw === '0' || raw === 'false') setAddToCatalog(false);
-      else if (raw === '1' || raw === 'true') setAddToCatalog(true);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!showCatalogToggle) return;
-    try {
-      localStorage.setItem(CATALOG_TOGGLE_KEY, addToCatalog ? '1' : '0');
-    } catch {
-      // ignore
-    }
-  }, [addToCatalog, showCatalogToggle]);
+    setCatalogStatus({ state: 'idle' });
+  }, [url]);
 
   const startSec = parseTimeToSeconds(start);
   const endSec = parseTimeToSeconds(end);
@@ -275,11 +273,7 @@ export default function StudioPage() {
             'No timestamped reaction comments found. Enter start/end manually or try another set.'
         );
       } else {
-        setMomentsMessage(
-          `Found ${entries.length} moment${entries.length === 1 ? '' : 's'} from ${
-            data.scanned ?? '?'
-          } comments — select for processing, or tap one to fill the clip window.`
-        );
+        setMomentsMessage(null);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -297,27 +291,53 @@ export default function StudioPage() {
     setSuccessMessage(null);
   };
 
-  const toggleMomentSelect = (rank: number) => {
-    setSelectedRanks((prev) => {
-      const next = new Set(prev);
-      if (next.has(rank)) next.delete(rank);
-      else next.add(rank);
-      return next;
-    });
-  };
-
-  const selectAllMoments = () => {
-    if (selectedRanks.size === moments.length) {
-      setSelectedRanks(new Set());
-    } else {
-      setSelectedRanks(new Set(moments.map((m) => m.rank)));
+  const onMomentRowClick = (moment: StudioCommentMoment) => {
+    if (outcomeMode !== 'templates') {
+      handleSelectMoment(moment);
+      return;
     }
+
+    const wasSelected = selectedRanks.has(moment.rank);
+    if (wasSelected) {
+      setSelectedRanks((prev) => {
+        const next = new Set(prev);
+        next.delete(moment.rank);
+        return next;
+      });
+      if (selectedRank === moment.rank) {
+        setSelectedRank(null);
+      }
+      return;
+    }
+
+    setSelectedRanks((prev) => new Set(prev).add(moment.rank));
+    handleSelectMoment(moment);
   };
 
   const selectedMoment =
     selectedRank != null
       ? moments.find((m) => m.rank === selectedRank) ?? null
       : null;
+
+  const previewMoment = useMemo(() => {
+    if (selectedRank != null) {
+      const focused = moments.find((m) => m.rank === selectedRank);
+      if (focused) return focused;
+    }
+    const s = start.trim();
+    const e = end.trim();
+    if (!s || !e) return null;
+    return (
+      moments.find((m) => m.entry_timestamp === s && m.end_timestamp === e) ??
+      null
+    );
+  }, [moments, selectedRank, start, end]);
+
+  const previewLikesLabel = previewMoment
+    ? previewMoment.likes_label ||
+      String(previewMoment.like_count || previewMoment.likes || '').trim() ||
+      null
+    : null;
 
   const buildMomentsPayload = () => {
     if (selectedRanks.size > 0) {
@@ -340,13 +360,13 @@ export default function StudioPage() {
     ];
   };
 
-  /**
-   * Soft-fail: never blocks Studio import if catalog add fails.
-   * Result is shown in its own status line under the toggle (not the shared
-   * success banner, which Library polling overwrites).
-   */
-  const maybeAddSetToCatalog = async (videoUrl: string): Promise<void> => {
-    if (!showCatalogToggle || !addToCatalog || !videoUrl.trim()) return;
+  /** Manual: POST the URL to the Braindance catalog and show the response. */
+  const addSetToCatalog = async (videoUrl: string): Promise<void> => {
+    if (!showCatalogToggle) return;
+    if (!videoUrl.trim()) {
+      setCatalogStatus({ state: 'error', message: 'Paste a YouTube URL first.' });
+      return;
+    }
     setCatalogStatus({ state: 'adding' });
     try {
       const res = await fetch('/api/braindance/dj-sets/add', {
@@ -369,7 +389,16 @@ export default function StudioPage() {
         setCatalogStatus({ state: 'error', message: msg.slice(0, 240) });
         return;
       }
-      setCatalogStatus({ state: 'ok' });
+      setCatalogStatus({
+        state: 'ok',
+        result: typeof data.status === 'string' ? data.status : 'added',
+        video:
+          data.video && typeof data.video === 'object'
+            ? (data.video as CatalogVideo)
+            : undefined,
+        storedTotal:
+          typeof data.stored_total === 'number' ? data.stored_total : undefined,
+      });
     } catch (err: unknown) {
       setCatalogStatus({
         state: 'error',
@@ -385,6 +414,11 @@ export default function StudioPage() {
 
     if (!url.trim()) {
       setErrorMessage('Please enter a YouTube video URL.');
+      return;
+    }
+
+    if (moments.length > 0 && selectedRanks.size === 0) {
+      setErrorMessage('Select at least one moment from the list.');
       return;
     }
 
@@ -408,9 +442,6 @@ export default function StudioPage() {
 
     setProcessingLibrary(true);
     try {
-      // Run in parallel so a slow catalog ingest never delays processing.
-      void maybeAddSetToCatalog(url.trim());
-
       const res = await fetch('/api/studio/process-to-library', {
         method: 'POST',
         headers: await authHeaders({ 'Content-Type': 'application/json' }),
@@ -611,8 +642,6 @@ export default function StudioPage() {
     setSubmitting(true);
 
     try {
-      void maybeAddSetToCatalog(url.trim());
-
       const payload = {
         url: url.trim(),
         start: start.trim(),
@@ -681,10 +710,6 @@ export default function StudioPage() {
         <h1 className="font-[family-name:var(--font-display)] text-2xl font-semibold tracking-tight text-[var(--bd-text)] sm:text-3xl">
           Import from YouTube
         </h1>
-        <p className="max-w-lg text-sm text-[var(--bd-text-muted)]">
-          Cut a moment from a DJ set, process it with your active templates into Library,
-          or open a clean cut as a project.
-        </p>
       </div>
 
       <YoutubeDownloadAuthPanel
@@ -740,30 +765,16 @@ export default function StudioPage() {
                 </span>
               </button>
             </div>
-            {outcomeMode === 'templates' && (
+            {outcomeMode === 'templates' && !hasActiveTemplate && (
               <p className="text-[11px] text-[var(--bd-text-faint)]">
-                {hasActiveTemplate ? (
-                  <>
-                    Active template ready.{' '}
-                    <Link
-                      href="/templates"
-                      className="text-[var(--bd-accent)] underline-offset-2 hover:underline"
-                    >
-                      Manage templates
-                    </Link>
-                  </>
-                ) : (
-                  <>
-                    No active template —{' '}
-                    <Link
-                      href="/templates"
-                      className="text-[var(--bd-accent)] underline-offset-2 hover:underline"
-                    >
-                      turn one on in Templates
-                    </Link>{' '}
-                    first.
-                  </>
-                )}
+                No active template —{' '}
+                <Link
+                  href="/templates"
+                  className="text-[var(--bd-accent)] underline-offset-2 hover:underline"
+                >
+                  turn one on in Templates
+                </Link>{' '}
+                first.
               </p>
             )}
           </Panel>
@@ -792,190 +803,200 @@ export default function StudioPage() {
               )}
             </div>
 
-            {showCatalogToggle && (
-              <label className="flex cursor-pointer items-start gap-3 rounded-sm border border-[var(--bd-border)] bg-[var(--bd-bg)] px-3 py-2.5">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 h-4 w-4 accent-[var(--bd-accent)]"
-                  checked={addToCatalog}
-                  onChange={(e) => setAddToCatalog(e.target.checked)}
-                  disabled={busy}
-                />
-                <span className="min-w-0">
-                  <span className="block text-xs font-medium text-[var(--bd-text)]">
-                    Add set to Braindance catalog
-                  </span>
-                  <span className="mt-0.5 block text-[11px] leading-relaxed text-[var(--bd-text-faint)]">
-                    Posts this URL to the DJ-set catalog so Discover can find it
-                    later — no separate add step.
-                  </span>
-                  {catalogStatus.state === 'adding' && (
-                    <span className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[var(--bd-text-muted)]">
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                      Adding to catalog…
-                    </span>
+            <div className="space-y-2">
+              <div
+                className={cn(
+                  'grid grid-cols-1 gap-2',
+                  showCatalogToggle && 'sm:grid-cols-2'
+                )}
+              >
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="gap-1.5"
+                  onClick={() => void handleScanComments()}
+                  disabled={scanning || !url.trim()}
+                >
+                  {scanning ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Search className="h-3.5 w-3.5" />
                   )}
-                  {catalogStatus.state === 'ok' && (
-                    <span className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[var(--bd-accent)]">
-                      <CheckCircle2 className="h-3 w-3" />
-                      Added to Braindance catalog.
-                    </span>
-                  )}
-                  {catalogStatus.state === 'error' && (
-                    <span className="mt-1.5 flex items-start gap-1.5 text-[11px] text-[var(--bd-danger)]">
-                      <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
-                      Catalog add failed: {catalogStatus.message}
-                    </span>
-                  )}
-                </span>
-              </label>
-            )}
+                  {scanning ? 'Scanning…' : 'Find moments'}
+                </Button>
 
-            <Button
-              type="button"
-              variant="secondary"
-              className="w-full gap-1.5"
-              onClick={() => void handleScanComments()}
-              disabled={scanning || !url.trim()}
-            >
-              {scanning ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Search className="h-3.5 w-3.5" />
+                {showCatalogToggle && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="gap-1.5"
+                    onClick={() => void addSetToCatalog(url)}
+                    disabled={catalogStatus.state === 'adding' || !url.trim()}
+                  >
+                    {catalogStatus.state === 'adding' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Library className="h-3.5 w-3.5" />
+                    )}
+                    {catalogStatus.state === 'adding'
+                      ? 'Adding…'
+                      : 'Add to catalog'}
+                  </Button>
+                )}
+              </div>
+
+              {showCatalogToggle && catalogStatus.state === 'ok' && (
+                <p className="flex items-center gap-1.5 text-[11px] text-[var(--bd-accent)]">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium capitalize">
+                      {catalogStatus.result || 'added'}
+                    </span>
+                    {catalogStatus.video?.title
+                      ? ` · ${catalogStatus.video.title}`
+                      : ''}
+                    {typeof catalogStatus.storedTotal === 'number'
+                      ? ` · ${catalogStatus.storedTotal} in catalog`
+                      : ''}
+                  </span>
+                </p>
               )}
-              {scanning ? 'Scanning comments…' : 'Find moments from comments'}
-            </Button>
+              {showCatalogToggle && catalogStatus.state === 'error' && (
+                <p className="flex items-start gap-1.5 text-[11px] text-[var(--bd-danger)]">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>Catalog add failed: {catalogStatus.message}</span>
+                </p>
+              )}
+            </div>
 
             {(momentsMessage || moments.length > 0) && (
               <div className="space-y-2">
                 {momentsMessage && (
-                  <p className="flex items-start gap-1.5 text-[11px] text-[var(--bd-text-faint)]">
-                    <MessageSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--bd-accent)]" />
-                    <span>{momentsMessage}</span>
-                  </p>
-                )}
-
-                {moments.length > 0 && outcomeMode === 'templates' && (
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={selectAllMoments}
-                      className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--bd-text-muted)] transition hover:text-[var(--bd-text)]"
-                    >
-                      {selectedRanks.size === moments.length ? (
-                        <CheckSquare className="h-3.5 w-3.5 text-[var(--bd-accent)]" />
-                      ) : (
-                        <Square className="h-3.5 w-3.5" />
-                      )}
-                      {selectedRanks.size === moments.length
-                        ? 'Clear selection'
-                        : 'Select all'}
-                    </button>
-                    {selectedCount > 0 && (
-                      <span className="text-[11px] text-[var(--bd-accent)]">
-                        {selectedCount} selected
-                      </span>
-                    )}
-                  </div>
+                  <p className="text-[11px] text-[var(--bd-text-faint)]">{momentsMessage}</p>
                 )}
 
                 {moments.length > 0 && (
-                  <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                  <ul className="max-h-52 divide-y divide-[var(--bd-border-subtle)] overflow-y-auto rounded-sm border border-[var(--bd-border-subtle)]">
                     {moments.map((m) => {
-                      const active = selectedRank === m.rank;
                       const checked = selectedRanks.has(m.rank);
                       return (
-                        <div
-                          key={m.rank}
-                          className={cn(
-                            'flex w-full items-stretch gap-1 rounded-sm border transition',
-                            active || checked
-                              ? 'border-[var(--bd-accent-border)] bg-[var(--bd-accent-dim)]'
-                              : 'border-[var(--bd-border)] bg-[var(--bd-bg)]'
-                          )}
-                        >
-                          {outcomeMode === 'templates' && (
-                            <button
-                              type="button"
-                              onClick={() => toggleMomentSelect(m.rank)}
-                              className="flex items-center px-2 text-[var(--bd-text-muted)] hover:text-[var(--bd-text)]"
-                              aria-label={checked ? 'Deselect moment' : 'Select moment'}
-                            >
-                              {checked ? (
-                                <CheckSquare className="h-4 w-4 text-[var(--bd-accent)]" />
-                              ) : (
-                                <Square className="h-4 w-4" />
-                              )}
-                            </button>
-                          )}
+                        <li key={m.rank}>
                           <button
                             type="button"
-                            onClick={() => handleSelectMoment(m)}
-                            className="min-w-0 flex-1 p-2.5 text-left"
+                            onClick={() => onMomentRowClick(m)}
+                            className={cn(
+                              'flex w-full items-center gap-2 px-2.5 py-2 text-left text-[11px] transition hover:bg-[var(--bd-surface-2)]',
+                              checked && 'bg-[var(--bd-accent)]/5'
+                            )}
                           >
-                            <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-[var(--bd-text-faint)]">
-                              <span className="font-mono text-[var(--bd-accent)]">
-                                {m.entry_timestamp} → {m.end_timestamp}
-                                {m.duration_sec ? ` · ${m.duration_sec}s` : ''}
-                              </span>
-                              <span className="flex items-center gap-0.5 font-medium text-[var(--bd-warning)]">
-                                <Flame className="h-2.5 w-2.5" />
-                                {m.likes_label || m.like_count || m.likes || 0}
-                              </span>
-                            </div>
-                            <p className="line-clamp-2 text-[11px] leading-relaxed text-[var(--bd-text-muted)]">
-                              &ldquo;{m.text}&rdquo;
-                            </p>
+                            <span
+                              className={cn(
+                                'shrink-0 font-mono tabular-nums',
+                                checked
+                                  ? 'text-[var(--bd-accent)]'
+                                  : 'text-[var(--bd-text-muted)]'
+                              )}
+                            >
+                              {m.entry_timestamp}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-[var(--bd-text-faint)]">
+                              {m.text}
+                            </span>
+                            {outcomeMode === 'templates' && (
+                              <span
+                                className={cn(
+                                  'h-2 w-2 shrink-0 rounded-full border',
+                                  checked
+                                    ? 'border-[var(--bd-accent)] bg-[var(--bd-accent)]'
+                                    : 'border-[var(--bd-border)] bg-transparent'
+                                )}
+                                aria-hidden
+                              />
+                            )}
                           </button>
-                        </div>
+                        </li>
                       );
                     })}
-                  </div>
+                  </ul>
                 )}
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-[var(--bd-text-muted)]">
-                  Start (HH:MM:SS)
-                </label>
-                <Input
-                  type="text"
-                  value={start}
-                  onChange={(e) => setStart(e.target.value)}
-                  placeholder="00:15:00"
-                  required
-                  className="font-mono"
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-[var(--bd-text-muted)]">
-                  End (HH:MM:SS)
-                </label>
-                <Input
-                  type="text"
-                  value={end}
-                  onChange={(e) => setEnd(e.target.value)}
-                  placeholder="00:15:30"
-                  required
-                  className="font-mono"
-                />
-              </div>
-            </div>
-
-            {duration !== null && (
-              <div className="flex items-center gap-1.5 text-[11px] text-[var(--bd-accent)]">
-                <Clock className="h-3.5 w-3.5" />
-                <span>
-                  Duration:{' '}
-                  <strong className="font-mono font-medium">{duration}s</strong>
-                  {outcomeMode === 'templates' && selectedCount > 1
-                    ? ` · processing ${selectedCount} selected`
-                    : null}
+            <div className="border-t border-[var(--bd-border-subtle)] pt-3">
+              <button
+                type="button"
+                onClick={() => setShowManualWindow((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 rounded-sm py-1 text-left text-[11px] text-[var(--bd-text-muted)] transition hover:text-[var(--bd-text)]"
+                aria-expanded={showManualWindow}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--bd-accent)]" />
+                  <span className="font-medium text-[var(--bd-text)]">
+                    Manual clip window
+                  </span>
+                  {!showManualWindow && (
+                    <span className="truncate font-mono text-[var(--bd-text-faint)]">
+                      {start}
+                      {duration != null ? ` · ${duration}s` : ''}
+                    </span>
+                  )}
                 </span>
-              </div>
-            )}
+                <ChevronDown
+                  className={cn(
+                    'h-4 w-4 shrink-0 text-[var(--bd-text-faint)] transition-transform',
+                    showManualWindow && 'rotate-180'
+                  )}
+                />
+              </button>
+
+              {showManualWindow && (
+                <div className="mt-3 space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-2">
+                      <label className="text-xs font-medium text-[var(--bd-text-muted)]">
+                        Start (HH:MM:SS)
+                      </label>
+                      <Input
+                        type="text"
+                        value={start}
+                        onChange={(e) => setStart(e.target.value)}
+                        placeholder="00:15:00"
+                        required
+                        className="font-mono"
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <label className="text-xs font-medium text-[var(--bd-text-muted)]">
+                        End (HH:MM:SS)
+                      </label>
+                      <Input
+                        type="text"
+                        value={end}
+                        onChange={(e) => setEnd(e.target.value)}
+                        placeholder="00:15:30"
+                        required
+                        className="font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  {duration !== null && (
+                    <div className="flex items-center gap-1.5 text-[11px] text-[var(--bd-accent)]">
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>
+                        Duration:{' '}
+                        <strong className="font-mono font-medium">{duration}s</strong>
+                        {outcomeMode === 'templates' && selectedCount > 1
+                          ? ` · processing ${selectedCount} selected`
+                          : null}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </Panel>
 
           {errorMessage && (
@@ -1070,13 +1091,24 @@ export default function StudioPage() {
           </Button>
         </form>
 
-        <div className="lg:col-span-5">
-          <Panel className="sticky top-20 space-y-4">
-            <h2 className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
-              Preview
-            </h2>
+        <div className="flex min-h-0 flex-col lg:col-span-5">
+          <Panel className="sticky top-20 flex flex-1 flex-col items-center gap-3">
+            <div className="flex w-full items-center justify-between gap-3">
+              <h2 className="font-[family-name:var(--font-display)] text-sm font-semibold text-[var(--bd-text)]">
+                Preview
+              </h2>
+              {previewLikesLabel ? (
+                <span
+                  className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--bd-text-muted)]"
+                  title="Comment likes"
+                >
+                  <ThumbsUp className="h-3 w-3 text-[var(--bd-text-faint)]" />
+                  {previewLikesLabel}
+                </span>
+              ) : null}
+            </div>
 
-            <div className="relative mx-auto aspect-[9/16] w-full max-w-[280px] overflow-hidden rounded-sm border border-[var(--bd-border)] bg-black">
+            <div className="relative mx-auto h-[min(72vh,40rem)] w-[min(100%,calc(min(72vh,40rem)*9/16))] overflow-hidden rounded-sm border border-[var(--bd-border)] bg-black">
               {embedSrc ? (
                 <iframe
                   key={`${youtubeId}-${startSec}-${endSec}`}
@@ -1094,44 +1126,6 @@ export default function StudioPage() {
                   </p>
                 </div>
               )}
-
-              <div className="absolute left-2 top-2 z-10 flex items-center gap-1 border border-[var(--bd-border)] bg-[var(--bd-bg)]/90 px-2 py-1 text-[10px] font-medium text-[var(--bd-text)] backdrop-blur-sm">
-                <Clock className="h-3 w-3 text-[var(--bd-accent)]" />
-                <span className="font-mono">
-                  {start} → {end}
-                </span>
-              </div>
-            </div>
-
-            <div className="space-y-1 border-t border-[var(--bd-border-subtle)] pt-3 text-[11px] text-[var(--bd-text-faint)]">
-              <div className="flex justify-between gap-3">
-                <span>Window</span>
-                <span className="font-mono text-[var(--bd-text-muted)]">
-                  {start} → {end}
-                  {duration != null ? ` (${duration}s)` : ''}
-                </span>
-              </div>
-              <div className="flex justify-between gap-3 pt-1">
-                <span>Mode</span>
-                <span className="text-right text-[var(--bd-text-muted)]">
-                  {outcomeMode === 'templates'
-                    ? 'Active templates → Library'
-                    : 'Clean project'}
-                </span>
-              </div>
-              {outcomeMode === 'project' && (
-                <div className="flex justify-between gap-3 pt-1">
-                  <span>Auto tags</span>
-                  <span className="text-right text-[var(--bd-text-muted)]">
-                    {STUDIO_AUTO_TAGS.join(' ')}
-                  </span>
-                </div>
-              )}
-              <p className="pt-1 leading-relaxed">
-                {outcomeMode === 'templates'
-                  ? 'Select moments (or set start/end), then Process. Final exports appear in Library under each active template.'
-                  : 'Open as project saves a description and a folder you can reopen in the editor later.'}
-              </p>
             </div>
           </Panel>
         </div>

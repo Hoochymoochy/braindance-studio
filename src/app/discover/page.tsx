@@ -315,6 +315,11 @@ export default function DiscoverPage() {
         const failText = failures.join(' · ');
         setError(failText);
         if (youtubeAuthErrorFromText(failText)) setForceYoutubeAuth(true);
+        // A moment may have been retired as a duplicate (already in Library) —
+        // resync so the deck matches what's actually rendering.
+        if (/already/i.test(failText)) {
+          void load().then(() => setError(failText));
+        }
       }
     } finally {
       setActing(false);

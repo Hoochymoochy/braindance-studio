@@ -38,7 +38,9 @@ export async function POST(req: NextRequest) {
     forward.append('file', file, filename);
     const caption = form.get('caption');
     const privacy = form.get('privacy');
+    const hashtags = form.get('hashtags');
     if (typeof caption === 'string') forward.append('caption', caption);
+    if (typeof hashtags === 'string') forward.append('hashtags', hashtags);
     if (typeof privacy === 'string') forward.append('privacy', privacy);
 
     const res = await fetch(
