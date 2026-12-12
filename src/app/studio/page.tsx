@@ -79,6 +79,10 @@ export default function StudioPage() {
   const [pollingIds, setPollingIds] = useState<string[]>([]);
   const [libraryReadyCount, setLibraryReadyCount] = useState(0);
   const [forceYoutubeAuth, setForceYoutubeAuth] = useState(false);
+  const [catalogStatus, setCatalogStatus] = useState<{
+    state: 'idle' | 'adding' | 'ok' | 'error';
+    message?: string;
+  }>({ state: 'idle' });
 
   const noteDownloadError = useCallback((msg: string) => {
     setErrorMessage(msg);
@@ -336,28 +340,41 @@ export default function StudioPage() {
     ];
   };
 
-  /** Soft-fail: never blocks Studio import if catalog add fails. */
-  const maybeAddSetToCatalog = async (
-    videoUrl: string
-  ): Promise<string | null> => {
-    if (!showCatalogToggle || !addToCatalog || !videoUrl.trim()) return null;
+  /**
+   * Soft-fail: never blocks Studio import if catalog add fails.
+   * Result is shown in its own status line under the toggle (not the shared
+   * success banner, which Library polling overwrites).
+   */
+  const maybeAddSetToCatalog = async (videoUrl: string): Promise<void> => {
+    if (!showCatalogToggle || !addToCatalog || !videoUrl.trim()) return;
+    setCatalogStatus({ state: 'adding' });
     try {
       const res = await fetch('/api/braindance/dj-sets/add', {
         method: 'POST',
         headers: await authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ video_link: videoUrl.trim() }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.success === false) {
-        return (
-          data.error ||
-          data.detail ||
-          `Catalog add failed (HTTP ${res.status})`
-        );
+      const raw = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      } catch {
+        // non-JSON body (e.g. platform timeout / 404 HTML)
       }
-      return null;
+      if (!res.ok || data.success === false) {
+        const msg =
+          (typeof data.error === 'string' && data.error) ||
+          (typeof data.detail === 'string' && data.detail) ||
+          `Catalog add failed (HTTP ${res.status})`;
+        setCatalogStatus({ state: 'error', message: msg.slice(0, 240) });
+        return;
+      }
+      setCatalogStatus({ state: 'ok' });
     } catch (err: unknown) {
-      return err instanceof Error ? err.message : String(err);
+      setCatalogStatus({
+        state: 'error',
+        message: (err instanceof Error ? err.message : String(err)).slice(0, 240),
+      });
     }
   };
 
@@ -391,7 +408,8 @@ export default function StudioPage() {
 
     setProcessingLibrary(true);
     try {
-      const catalogErr = await maybeAddSetToCatalog(url.trim());
+      // Run in parallel so a slow catalog ingest never delays processing.
+      void maybeAddSetToCatalog(url.trim());
 
       const res = await fetch('/api/studio/process-to-library', {
         method: 'POST',
@@ -416,12 +434,7 @@ export default function StudioPage() {
       const base =
         data.message ||
         `Processing ${ids.length || momentsPayload.length} moment(s) — watch Library for results.`;
-      const catalogNote = showCatalogToggle && addToCatalog
-        ? catalogErr
-          ? ` Catalog add failed: ${String(catalogErr).slice(0, 120)}`
-          : ' Added to Braindance catalog.'
-        : '';
-      setSuccessMessage(`${base}${catalogNote}`);
+      setSuccessMessage(base);
       setSelectedRanks(new Set());
     } catch (err: unknown) {
       noteDownloadError(err instanceof Error ? err.message : String(err));
@@ -598,12 +611,7 @@ export default function StudioPage() {
     setSubmitting(true);
 
     try {
-      const catalogErr = await maybeAddSetToCatalog(url.trim());
-      const catalogNote = showCatalogToggle && addToCatalog
-        ? catalogErr
-          ? ` Catalog add failed: ${String(catalogErr).slice(0, 120)}`
-          : ' Added to Braindance catalog.'
-        : '';
+      void maybeAddSetToCatalog(url.trim());
 
       const payload = {
         url: url.trim(),
@@ -636,13 +644,11 @@ export default function StudioPage() {
         setRenderPhase('ready');
         setDownloadUrl(`/api/clips/${clipId}/download`);
         setSuccessMessage(
-          `Clip ready — download the MP4, or open it as a project folder (saves description + media).${catalogNote}`
+          'Clip ready — download the MP4, or open it as a project folder (saves description + media).'
         );
       } else if (data.render_status === 'rendering') {
         setRenderPhase('rendering');
-        setSuccessMessage(
-          `Rendering a clean clip (no text overlay)…${catalogNote}`
-        );
+        setSuccessMessage('Rendering a clean clip (no text overlay)…');
       } else {
         setRenderPhase('failed');
         setErrorMessage(
@@ -803,6 +809,24 @@ export default function StudioPage() {
                     Posts this URL to the DJ-set catalog so Discover can find it
                     later — no separate add step.
                   </span>
+                  {catalogStatus.state === 'adding' && (
+                    <span className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[var(--bd-text-muted)]">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Adding to catalog…
+                    </span>
+                  )}
+                  {catalogStatus.state === 'ok' && (
+                    <span className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[var(--bd-accent)]">
+                      <CheckCircle2 className="h-3 w-3" />
+                      Added to Braindance catalog.
+                    </span>
+                  )}
+                  {catalogStatus.state === 'error' && (
+                    <span className="mt-1.5 flex items-start gap-1.5 text-[11px] text-[var(--bd-danger)]">
+                      <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+                      Catalog add failed: {catalogStatus.message}
+                    </span>
+                  )}
                 </span>
               </label>
             )}

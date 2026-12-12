@@ -5,6 +5,25 @@ import {
 } from '@/lib/youtubeImportGuard';
 
 export const dynamic = 'force-dynamic';
+// Catalog ingest enriches metadata + tracklists, so it can take a while.
+export const maxDuration = 60;
+
+function detailToText(detail: unknown): string | null {
+  if (typeof detail === 'string' && detail.trim()) return detail.trim();
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((d) =>
+        d && typeof d === 'object' && 'msg' in d
+          ? String((d as { msg?: unknown }).msg || '')
+          : typeof d === 'string'
+            ? d
+            : ''
+      )
+      .filter(Boolean);
+    if (parts.length) return parts.join('; ');
+  }
+  return null;
+}
 
 const DEFAULT_ADD_URL = 'https://braindance.hoochymoochy.xyz/dj-sets/add';
 
@@ -55,7 +74,7 @@ export async function POST(req: NextRequest) {
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
       const detail =
-        (typeof data.detail === 'string' && data.detail) ||
+        detailToText(data.detail) ||
         (typeof data.error === 'string' && data.error) ||
         (typeof data.message === 'string' && data.message) ||
         `Catalog add failed (HTTP ${res.status})`;
