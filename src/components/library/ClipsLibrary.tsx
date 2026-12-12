@@ -9,11 +9,8 @@ import { authHeaders } from '@/lib/authHeaders';
 import { canUseYoutubeImport } from '@/lib/internalAccess';
 import { Button } from '@/components/ui/Button';
 import { cn } from '@/lib/cn';
-import {
-  PostCopyDialog,
-  type PostCopy,
-  type PostPlatform,
-} from '@/components/publish/PostCopyDialog';
+import { PostCopyDialog } from '@/components/publish/PostCopyDialog';
+import type { PostCopy, PostPlatform } from '@/components/publish/postCopy';
 
 type VariantOption = {
   key: string;
@@ -98,6 +95,7 @@ export function ClipsLibrary() {
     null
   );
   const [publishNote, setPublishNote] = useState<string | null>(null);
+  const [publishUrl, setPublishUrl] = useState<string | null>(null);
   const [postDialog, setPostDialog] = useState<PostPlatform | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -256,6 +254,8 @@ export function ClipsLibrary() {
     [ready]
   );
 
+  const activeVariantKey = activeVariant?.key || 'intro';
+
   const openPostDialog = useCallback(
     (platform: PostPlatform) => {
       if (!activeClipId || !previewClip) return;
@@ -268,10 +268,20 @@ export function ClipsLibrary() {
         return;
       }
       setPublishNote(null);
+      setPublishUrl(null);
       setError(null);
       setPostDialog(platform);
     },
     [activeClipId, previewClip, tiktokConnected, youtubeConnected]
+  );
+
+  const postComments = useMemo(
+    () =>
+      (previewClip?.source_comments || [])
+        .map((c) => String(c?.text || '').trim())
+        .filter(Boolean)
+        .slice(0, 5),
+    [previewClip]
   );
 
   const confirmPost = useCallback(
@@ -279,11 +289,12 @@ export function ClipsLibrary() {
       if (!activeClipId) return;
       setPublishing(platform);
       setPublishNote(null);
+      setPublishUrl(null);
       setError(null);
       try {
         const common = {
           clip_id: activeClipId,
-          variant: activeVariant?.key || 'intro',
+          variant: activeVariantKey,
           hashtags: copy.hashtags,
         };
         const res = await fetch(
@@ -318,9 +329,11 @@ export function ClipsLibrary() {
         }
         setPostDialog(null);
         if (platform === 'youtube') {
+          const url = typeof data.url === 'string' ? data.url : '';
+          setPublishUrl(url || null);
           setPublishNote(
-            data.url
-              ? `Posted to YouTube: ${data.url}`
+            url
+              ? 'Posted to YouTube:'
               : `Posted to YouTube (${data.privacy_status || 'ok'}).`
           );
         } else {
@@ -331,22 +344,12 @@ export function ClipsLibrary() {
           );
         }
       } catch (err: unknown) {
-        // Keep the dialog open so edits aren't lost; it shows this error.
         setError(err instanceof Error ? err.message : String(err));
       } finally {
         setPublishing(null);
       }
     },
-    [activeClipId, activeVariant?.key]
-  );
-
-  const postComments = useMemo(
-    () =>
-      (previewClip?.source_comments || [])
-        .map((c) => String(c?.text || '').trim())
-        .filter(Boolean)
-        .slice(0, 5),
-    [previewClip]
+    [activeClipId, activeVariantKey]
   );
 
   const deleteExport = useCallback(
@@ -671,7 +674,22 @@ export function ClipsLibrary() {
                 </p>
               )}
               {publishNote && (
-                <p className="text-[11px] text-[var(--bd-accent)]">{publishNote}</p>
+                <p className="text-[11px] text-[var(--bd-accent)]">
+                  {publishNote}
+                  {publishUrl && (
+                    <>
+                      {' '}
+                      <a
+                        href={publishUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="break-all underline underline-offset-4 hover:brightness-125"
+                      >
+                        {publishUrl}
+                      </a>
+                    </>
+                  )}
+                </p>
               )}
             </div>
           </section>
