@@ -9,6 +9,7 @@ import { authHeaders } from '@/lib/authHeaders';
 import { canUseYoutubeImport } from '@/lib/internalAccess';
 import { Button } from '@/components/ui/Button';
 import { cn } from '@/lib/cn';
+import { ScheduledPosts } from '@/components/library/ScheduledPosts';
 import { PostCopyDialog } from '@/components/publish/PostCopyDialog';
 import type { PostCopy, PostPlatform } from '@/components/publish/postCopy';
 
@@ -97,6 +98,7 @@ export function ClipsLibrary() {
   const [publishNote, setPublishNote] = useState<string | null>(null);
   const [publishUrl, setPublishUrl] = useState<string | null>(null);
   const [postDialog, setPostDialog] = useState<PostPlatform | null>(null);
+  const [scheduleRefresh, setScheduleRefresh] = useState(0);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const loadConnections = useCallback(async () => {
@@ -285,13 +287,46 @@ export function ClipsLibrary() {
   );
 
   const confirmPost = useCallback(
-    async (platform: PostPlatform, copy: PostCopy) => {
+    async (
+      platform: PostPlatform,
+      copy: PostCopy,
+      scheduledAt: string | null
+    ) => {
       if (!activeClipId) return;
       setPublishing(platform);
       setPublishNote(null);
       setPublishUrl(null);
       setError(null);
       try {
+        if (scheduledAt && platform === 'youtube') {
+          const res = await fetch('/api/schedule', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(await authHeaders()),
+            },
+            body: JSON.stringify({
+              platform,
+              clip_id: activeClipId,
+              variant: activeVariantKey,
+              scheduled_at: scheduledAt,
+              title: copy.title,
+              description: copy.description,
+              hashtags: copy.hashtags,
+              label: previewClip ? shortTitle(previewClip) : '',
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.success === false) {
+            throw new Error(data.error || data.detail || 'Could not schedule post');
+          }
+          setPostDialog(null);
+          setScheduleRefresh((n) => n + 1);
+          setPublishNote(
+            `Uploaded — YouTube will publish it ${new Date(scheduledAt).toLocaleString()}.`
+          );
+          return;
+        }
         const common = {
           clip_id: activeClipId,
           variant: activeVariantKey,
@@ -349,7 +384,7 @@ export function ClipsLibrary() {
         setPublishing(null);
       }
     },
-    [activeClipId, activeVariantKey]
+    [activeClipId, activeVariantKey, previewClip]
   );
 
   const deleteExport = useCallback(
@@ -776,9 +811,14 @@ export function ClipsLibrary() {
             if (publishing) return;
             setPostDialog(null);
           }}
-          onConfirm={(copy) => confirmPost(postDialog, copy)}
+          allowSchedule={postDialog === 'youtube'}
+          onConfirm={(copy, scheduledAt) =>
+            confirmPost(postDialog, copy, scheduledAt)
+          }
         />
       )}
+
+      <ScheduledPosts refreshKey={scheduleRefresh} />
     </div>
   );
 }

@@ -26,7 +26,10 @@ type Props = {
   busy?: boolean;
   error?: string | null;
   onClose: () => void;
-  onConfirm: (copy: PostCopy) => void | Promise<void>;
+  /** Offer a Post now / Schedule toggle (YouTube only for now). */
+  allowSchedule?: boolean;
+  /** scheduledAt is an ISO timestamp, or null to post immediately. */
+  onConfirm: (copy: PostCopy, scheduledAt: string | null) => void | Promise<void>;
 };
 
 const fieldClass = cn(
@@ -34,6 +37,29 @@ const fieldClass = cn(
   'text-sm text-[var(--bd-text)] placeholder:text-[var(--bd-text-faint)]',
   'focus:border-[var(--bd-accent-border)] focus:outline-none focus:ring-1 focus:ring-[var(--bd-accent)]/40'
 );
+
+function pad(n: number) {
+  return String(n).padStart(2, '0');
+}
+
+/** `datetime-local` value (local time) for the top of the next hour. */
+function defaultWhenLocal(): string {
+  const d = new Date();
+  d.setHours(d.getHours() + 1, 0, 0, 0);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`;
+}
+
+function nowLocalMin(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** Convert a `datetime-local` value (browser local time) to an ISO UTC string. */
+function localToIso(value: string): string | null {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
 
 export function PostCopyDialog({
   open,
@@ -45,6 +71,7 @@ export function PostCopyDialog({
   busy,
   error,
   onClose,
+  allowSchedule = false,
   onConfirm,
 }: Props) {
   const [title, setTitleValue] = useState('');
@@ -54,6 +81,8 @@ export function PostCopyDialog({
   const [generating, setGenerating] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const requestRef = useRef(0);
+  const [mode, setMode] = useState<'now' | 'later'>('now');
+  const [whenLocal, setWhenLocal] = useState(defaultWhenLocal);
 
   const generate = useCallback(async () => {
     const requestId = ++requestRef.current;
@@ -110,9 +139,13 @@ export function PostCopyDialog({
     caption: caption.trim(),
     hashtags: tags,
   };
-  const canSubmit = isYouTube
-    ? title.trim().length > 0
-    : caption.trim().length > 0;
+  const scheduling = allowSchedule && isYouTube && mode === 'later';
+  const scheduledAt = scheduling ? localToIso(whenLocal) : null;
+  const scheduleInvalid =
+    scheduling && (!scheduledAt || new Date(scheduledAt).getTime() < Date.now() + 60_000);
+  const canSubmit =
+    (isYouTube ? title.trim().length > 0 : caption.trim().length > 0) &&
+    !scheduleInvalid;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
@@ -276,6 +309,61 @@ export function PostCopyDialog({
           )}
         </div>
 
+        {allowSchedule && isYouTube ? (
+          <div className="space-y-2">
+            <p className="text-[10px] font-medium uppercase tracking-wider text-[var(--bd-text-faint)]">
+              When
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['now', 'Post now'],
+                  ['later', 'Schedule'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setMode(id)}
+                  className={cn(
+                    'rounded-sm border px-2.5 py-1.5 text-xs font-medium transition',
+                    mode === id
+                      ? 'border-[var(--bd-accent)] bg-[var(--bd-accent)]/15 text-[var(--bd-accent)]'
+                      : 'border-[var(--bd-border)] text-[var(--bd-text-muted)] hover:border-[var(--bd-text-faint)] hover:text-[var(--bd-text)]'
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {mode === 'later' ? (
+              <div className="space-y-1">
+                <input
+                  type="datetime-local"
+                  value={whenLocal}
+                  min={nowLocalMin()}
+                  onChange={(e) => setWhenLocal(e.target.value)}
+                  className={fieldClass}
+                  disabled={busy}
+                />
+                <p
+                  className={cn(
+                    'text-[11px]',
+                    scheduleInvalid
+                      ? 'text-[var(--bd-danger)]'
+                      : 'text-[var(--bd-text-faint)]'
+                  )}
+                >
+                  {scheduleInvalid
+                    ? 'Pick a time at least a minute from now.'
+                    : `Uploads now as private; YouTube publishes it at ${new Date(whenLocal).toLocaleString()} (your time zone).`}
+                </p>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {note ? (
           <p className="text-[11px] text-[var(--bd-warning)]">{note}</p>
         ) : null}
@@ -291,9 +379,17 @@ export function PostCopyDialog({
             variant="primary"
             size="sm"
             disabled={!canSubmit || generating || busy}
-            onClick={() => void onConfirm(copy)}
+            onClick={() => void onConfirm(copy, scheduledAt)}
           >
-            {busy ? 'Posting…' : isYouTube ? 'Post to YouTube' : 'Post to TikTok'}
+            {busy
+              ? scheduling
+                ? 'Scheduling…'
+                : 'Posting…'
+              : scheduling
+                ? 'Schedule post'
+                : isYouTube
+                  ? 'Post to YouTube'
+                  : 'Post to TikTok'}
           </Button>
         </div>
       </div>
