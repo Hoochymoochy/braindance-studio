@@ -499,27 +499,10 @@ export function ClipsLibrary() {
             </div>
 
             <div className="space-y-4 border-t border-[var(--bd-border)] p-4 sm:p-5">
-              <div>
-                <p className="font-[family-name:var(--font-display)] text-base font-semibold leading-snug text-[var(--bd-text)]">
-                  {previewClip
-                    ? previewClip.caption ||
-                      previewClip.title ||
-                      'Untitled clip'
-                    : 'No clip selected'}
-                </p>
-                {previewClip?.title &&
-                  previewClip.caption &&
-                  previewClip.title !== previewClip.caption && (
-                    <p className="mt-1 truncate text-xs text-[var(--bd-text-faint)]">
-                      {previewClip.title}
-                    </p>
-                  )}
-              </div>
-
               {activeVariants.length > 0 && (
                 <div className="space-y-2">
                   <p className="text-[11px] font-medium uppercase tracking-wider text-[var(--bd-text-faint)]">
-                    Templates · {activeVariants.length}
+                    Templates
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {activeVariants.map((v) => {
@@ -552,7 +535,14 @@ export function ClipsLibrary() {
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div
+                className={cn(
+                  'flex flex-wrap items-center gap-2',
+                  // Separate Download / Post from the template picker above.
+                  activeVariants.length > 0 &&
+                    'mt-2 border-t border-[var(--bd-border-subtle)] pt-5'
+                )}
+              >
                 {downloadHref ? (
                   <a
                     href={downloadHref}
@@ -656,23 +646,6 @@ export function ClipsLibrary() {
                   </Button>
                 )}
               </div>
-              {previewClip && (!tiktokConnected || !youtubeConnected) && (
-                <p className="text-[11px] text-[var(--bd-text-faint)]">
-                  {[
-                    !tiktokConnected ? 'TikTok' : null,
-                    !youtubeConnected ? 'YouTube' : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' / ')}{' '}
-                  not connected.{' '}
-                  <Link
-                    href="/settings"
-                    className="text-[var(--bd-accent)] underline-offset-4 hover:underline"
-                  >
-                    Open Settings
-                  </Link>
-                </p>
-              )}
               {publishNote && (
                 <p className="text-[11px] text-[var(--bd-accent)]">
                   {publishNote}
