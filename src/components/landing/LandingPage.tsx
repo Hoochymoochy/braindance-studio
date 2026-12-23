@@ -2,7 +2,7 @@ import { StudioShowcase } from '@/components/landing/StudioShowcase';
 
 export function LandingPage() {
   return (
-    <div className="relative flex flex-1 flex-col overflow-hidden">
+    <div className="relative flex min-h-screen flex-1 flex-col overflow-hidden">
       <div
         aria-hidden
         className="pointer-events-none absolute inset-0 overflow-hidden"
@@ -18,7 +18,7 @@ export function LandingPage() {
         />
       </div>
 
-      <section className="relative mx-auto grid w-full max-w-[1400px] flex-1 grid-cols-1 items-center gap-10 px-4 py-10 sm:px-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] xl:gap-14 xl:overflow-visible xl:py-0 xl:min-h-[calc(100vh-3.5rem)]">
+      <section className="relative mx-auto grid w-full max-w-[1400px] flex-1 grid-cols-1 items-center gap-10 px-4 pb-10 pt-20 sm:px-6 xl:min-h-screen xl:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] xl:gap-14 xl:overflow-visible xl:pb-0 xl:pt-14">
         <div className="landing-rise relative z-10 min-w-0 max-w-xl space-y-7 xl:space-y-8">
           <div className="space-y-4">
             <img

@@ -91,18 +91,46 @@ function StudioShellInner() {
   return (
     <header
       className={cn(
-        'sticky top-0 z-40 h-14 border-b border-[var(--bd-border-subtle)] bg-[var(--bd-bg)]/90 backdrop-blur-md',
-        immersive && 'bg-[var(--bd-bg)]/95',
-        (landing || login) && 'border-transparent bg-transparent'
+        'z-40 h-14',
+        landing
+          ? 'fixed inset-x-0 top-0 bg-transparent'
+          : cn(
+              'sticky top-0 border-b border-[var(--bd-border-subtle)] bg-[var(--bd-bg)]/90 backdrop-blur-md',
+              immersive && 'bg-[var(--bd-bg)]/95',
+              login && 'border-transparent bg-transparent'
+            )
       )}
     >
       <div
         className={cn(
           'mx-auto flex h-14 items-center px-4 sm:px-6',
-          landing ? 'justify-end' : 'justify-between',
+          landing ? 'justify-between gap-3' : 'justify-between',
           immersive ? 'max-w-none' : 'max-w-[1400px]'
         )}
       >
+        {landing && (
+          <nav
+            className="flex min-w-0 items-center gap-2.5 sm:gap-4"
+            aria-label="Legal"
+          >
+            <Link
+              href="/terms"
+              aria-label="Terms of Service"
+              className="inline-flex h-8 shrink-0 items-center rounded-sm border border-white/10 bg-black/70 px-2.5 text-xs text-[var(--bd-text-muted)] no-underline transition hover:bg-black/80 hover:text-[var(--bd-text)] sm:px-3"
+            >
+              <span className="min-[375px]:hidden">Terms</span>
+              <span className="hidden min-[375px]:inline">Terms of Service</span>
+            </Link>
+            <Link
+              href="/privacy"
+              aria-label="Privacy Policy"
+              className="inline-flex h-8 shrink-0 items-center rounded-sm border border-white/10 bg-black/70 px-2.5 text-xs text-[var(--bd-text-muted)] no-underline transition hover:bg-black/80 hover:text-[var(--bd-text)] sm:px-3"
+            >
+              <span className="min-[375px]:hidden">Privacy</span>
+              <span className="hidden min-[375px]:inline">Privacy Policy</span>
+            </Link>
+          </nav>
+        )}
         {!landing && (
           <div className="flex min-w-0 items-center gap-4 sm:gap-6">
             <Link
@@ -165,7 +193,7 @@ function StudioShellInner() {
                 : '/login?next=%2Fprojects'
             }
             className={cn(
-              'inline-flex h-8 items-center rounded-sm px-3 text-xs font-medium',
+              'inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-sm px-3 text-xs font-medium',
               'bg-[var(--bd-accent)] text-[var(--bd-bg)] transition hover:brightness-110',
               'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--bd-accent)]'
             )}
